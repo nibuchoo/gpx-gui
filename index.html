@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPX 運動講評</title>
+<meta name="claude:search" content="Traditional Chinese running tool: import a GPX file and get the route map colored by pace, per-kilometre splits, a written review of how the run went, and target splits for next time. Everything is analysed in the browser. Black, white and red sports layout with very large italic numbers; opens with a sample 10K run. Also handles rides and hikes. Similar to Strava or Garmin Connect activity pages.">
+<meta name="description" content="匯入 GPX，看軌跡圖、每公里配速、這次的表現講評，和下次可以進步的地方。檔案只在瀏覽器裡分析，不會上傳。">
+<meta property="og:title" content="GPX 運動講評">
+<meta property="og:description" content="匯入 GPX，看軌跡圖、每公里配速，和下次可以進步的地方。">
+<meta property="og:image" content="https://nibuchoo.github.io/gpx-gui/preview.png">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23db0029'/%3E%3Cpath d='M6 23 13 11l6 8 7-12' fill='none' stroke='%23fff' stroke-width='4'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <h1>GPX 運動講評</h1>
+  <input type="file" id="file" class="hide" multiple accept=".gpx,.gz">
+  <label for="file" class="btn">匯入 GPX</label>
+</header>
+<p id="note" class="strip" hidden></p>
+<p id="alert" class="strip bad" role="alert" hidden></p>
+
+<main>
+  <section class="hero" aria-label="活動摘要">
+    <div class="facts">
+      <h2 id="name"></h2>
+      <p class="meta"><span id="when"></span>
+        <label class="hide" for="sport">運動類型</label>
+        <select id="sport"><option value="run">跑步</option><option value="ride">騎車</option><option value="hike">健走登山</option></select></p>
+      <p class="dist"><span id="dist"></span><small>公里</small></p>
+      <dl id="figures" class="figures"></dl>
+      <p class="acts"><button type="button" class="btn line" id="savePng">下載軌跡圖</button><button type="button" class="btn line" id="copyText">複製講評</button></p>
+    </div>
+    <div class="mapbox">
+      <div id="map" aria-label="軌跡圖"></div>
+      <div class="maptools">
+        <label class="hide" for="base">底圖</label>
+        <select id="base"></select>
+        <p id="legend" class="legend"><span>慢</span><i></i><span>快</span></p>
+      </div>
+      <p id="mapNote" class="mapnote" hidden></p>
+    </div>
+  </section>
+
+  <section id="review" class="band review">
+    <div class="verdict">
+      <h2 id="headline"></h2>
+      <p id="lead"></p>
+      <form id="intent" class="intent" onsubmit="return false">
+        <fieldset id="purposeBox"><legend>這次是</legend>
+          <label><input type="radio" name="purpose" value="race"><span>拚速度</span></label><label><input type="radio" name="purpose" value="easy"><span>輕鬆跑</span></label><label><input type="radio" name="purpose" value="interval"><span>間歇</span></label>
+        </fieldset>
+        <label class="maxhr" for="maxHr"><span>最大心率</span><input id="maxHr" type="number" inputmode="numeric" min="120" max="230" placeholder="例如 185"></label>
+      </form>
+      <p id="notes" class="fine"></p>
+    </div>
+    <ul id="checks" class="checks" aria-label="檢查項目"></ul>
+  </section>
+
+  <section id="compare" class="band compare" hidden>
+    <h2>和上次比</h2>
+    <div id="compareBody"></div>
+  </section>
+
+  <section id="next" class="next">
+    <h2>下次這樣<span id="nextVerb">跑</span></h2>
+    <ol id="tips" class="tips"></ol>
+    <div id="plan" class="plan">
+      <div class="target">
+        <p>目標平均配速</p>
+        <div class="step"><button type="button" id="slower" aria-label="目標慢 1 秒">慢</button><output id="target"></output><button type="button" id="faster" aria-label="目標快 1 秒">快</button></div>
+        <p id="targetNote"></p>
+      </div>
+      <div id="phases" class="phases"></div>
+    </div>
+  </section>
+
+  <section id="pace" class="band">
+    <h2 id="chartTitle">配速變化</h2>
+    <p id="readout" class="readout"></p>
+    <div id="charts" class="charts" tabindex="0" role="group" aria-label="配速、高度、心率曲線，可用左右鍵移動"></div>
+    <p id="chartKey" class="fine"></p>
+  </section>
+
+  <section id="splits" class="band">
+    <div id="repsBox"></div>
+    <div class="row">
+      <h2 id="splitTitle">每公里</h2>
+      <fieldset class="seg" id="splitLen"><legend class="hide">每段距離</legend></fieldset>
+      <button type="button" class="btn line" id="saveCsv">下載 CSV</button>
+    </div>
+    <div class="scroll"><table id="splitTable" class="splits"></table></div>
+    <p id="best" class="fine"></p>
+  </section>
+
+  <section id="history" class="band" hidden>
+    <div class="row"><h2>跑過的紀錄</h2><button type="button" class="btn line" id="clearAll">全部刪除</button></div>
+    <div class="scroll"><table id="historyTable" class="history"></table></div>
+    <p class="fine">紀錄只存在這個瀏覽器裡，換裝置或清除瀏覽資料就會不見。</p>
+  </section>
+</main>
+
+<footer class="foot">
+  <details>
+    <summary>怎麼拿到 GPX</summary>
+    <p><b>Strava</b>：用電腦開網站版的活動頁，點「⋯」選單，選「匯出 GPX」。要用自己的活動，別人的活動匯出後不含時間。</p>
+    <p><b>Garmin Connect</b>：用電腦開網站版的活動頁，點右上角的選單（齒輪或「⋯」），選「匯出 GPX」。</p>
+    <p><b>其他手錶</b>：在 App 的活動頁找「分享」或「匯出」，格式選 GPX。看配速需要時間資料，匯出「路線」不行，要匯出「活動」。</p>
+  </details>
+  <details>
+    <summary>講評怎麼算出來的</summary>
+    <p><b>停留</b>：看前後幾秒的直線位移，不動就不算進配速。瞬間飄走的 GPS 點會先略過。</p>
+    <p><b>坡度換算</b>：用 <a href="https://doi.org/10.1152/japplphysiol.01177.2001">Minetti 等人 2002 年</a>量測的跑步耗能公式，把上下坡換算成平路配速。下坡只採計一半的省力效果，也會依你實際上坡慢多少調整。</p>
+    <p><b>心率漂移</b>：前後半「速度除以心率」的差距。<a href="https://www.trainingpeaks.com/blog/aerobic-endurance-and-decoupling/">Joe Friel</a> 建議穩定的有氧訓練控制在 5% 以內。開頭 5 分鐘心率還在爬升，不列入。</p>
+    <p><b>步頻</b>：<a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC3022995/">Heiderscheit 等人 2011 年</a>的實驗發現，同樣速度下步頻提高 5%，膝蓋吸收的能量就會減少。</p>
+    <p>這是依固定規則產生的建議，不是醫療意見。身體不舒服時，以身體的感覺為準。</p>
+  </details>
+  <details>
+    <summary>隱私和資料來源</summary>
+    <p>GPX 只在你的瀏覽器裡讀取和計算，沒有伺服器。顯示底圖時，瀏覽器會向地圖網站要圖磚，對方看得到你在看哪一帶；不想要的話，底圖選「只看軌跡」。</p>
+    <p>底圖：<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>、<a href="https://maps.nlsc.gov.tw/">內政部國土測繪中心</a>。地圖元件：<a href="https://leafletjs.com/">Leaflet</a>。數字字型：Barlow Condensed。範例路線取自 OpenStreetMap，速度和心率是產生的。</p>
+    <p>原始碼：<a href="https://github.com/nibuchoo/gpx-gui">github.com/nibuchoo/gpx-gui</a></p>
+  </details>
+</footer>
+
+<noscript><p class="strip bad">這個頁面需要開啟 JavaScript 才能分析 GPX。</p></noscript>
+<div id="drop" class="drop" hidden><p>放開就開始分析</p></div>
+
+<script src="vendor/leaflet.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/review.js"></script>
+<script src="js/sample.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
