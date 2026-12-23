@@ -1,0 +1,7 @@
+# 不要放到 Cloudflare 網站上的檔案
+.git
+.wrangler
+.assetsignore
+.nojekyll
+wrangler.jsonc
+README.md
