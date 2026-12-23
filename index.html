@@ -14,8 +14,9 @@
 <meta property="og:type" content="website">
 <meta name="theme-color" content="#ffffff">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23db0029'/%3E%3Cpath d='M6 23 13 11l6 8 7-12' fill='none' stroke='%23fff' stroke-width='4'/%3E%3C/svg%3E">
+<!-- 改過 css 或 js 就把下面和最底下的 ?v= 數字加一，訪客才不會拿到瀏覽器留著的舊檔 -->
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
 <!-- 固定的文字：中文直接寫，英文放 data-en；aria-label 和 placeholder 的英文放 data-en-label、data-en-hint -->
@@ -179,9 +180,9 @@
 <div id="drop" class="drop" hidden><p data-en="Drop to analyze">放開就開始分析</p></div>
 
 <script src="vendor/leaflet.js"></script>
-<script src="js/engine.js"></script>
-<script src="js/review.js"></script>
-<script src="js/sample.js"></script>
-<script src="js/app.js"></script>
+<script src="js/engine.js?v=2"></script>
+<script src="js/review.js?v=2"></script>
+<script src="js/sample.js?v=2"></script>
+<script src="js/app.js?v=2"></script>
 </body>
 </html>

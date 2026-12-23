@@ -67,7 +67,7 @@ Settings → Pages → Source 選 **Deploy from a branch** → Branch 選 **main
 | `js/sample.js`、`sample.gpx` | 範例活動 |
 | `vendor/`、`fonts/` | Leaflet 1.9.4、字型 |
 
-沒有打包步驟，改完重新整理就看得到。要改文字，中英文都寫在同一個 `tx()` 裡；網頁上固定的字，英文放在 `data-en`。
+沒有打包步驟。改過 `js/` 或 `style.css` 之後，把 `index.html` 裡的 `?v=` 數字加一再推上去，訪客才不會拿到瀏覽器留著的舊檔。要改文字，中英文都寫在同一個 `tx()` 裡；網頁上固定的字，英文放在 `data-en`。
 
 ## 資料來源與授權
 
