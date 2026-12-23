@@ -73,6 +73,8 @@ Settings → Pages → Source 選 **Deploy from a branch** → Branch 選 **main
 
 沒有打包步驟。改過 `js/` 或 `style.css` 之後，把 `index.html` 裡的 `?v=` 數字加一再推上去，訪客才不會拿到瀏覽器留著的舊檔。要改文字，中英文都寫在同一個 `tx()` 裡；網頁上固定的字，英文放在 `data-en`。
 
+要放到別的網站，上傳 `index.html`、`style.css`、`preview.png`、`js/`、`vendor/`、`fonts/` 就好，再把 `index.html` 的 `og:image` 換成那邊的網址。
+
 ## 資料來源與授權
 
 - 地圖：© [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors、[內政部國土測繪中心](https://maps.nlsc.gov.tw/)。OpenStreetMap 的圖磚是志工維運的，流量大的網站請改用其他圖磚服務。

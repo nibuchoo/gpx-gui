@@ -1,6 +1,0 @@
-// 給 Cloudflare 用：整個 repo 就是網站，不用建置。GitHub Pages 不看這個檔
-{
-  "name": "gpx-gui",
-  "compatibility_date": "2026-12-01",
-  "assets": { "directory": "." }
-}
