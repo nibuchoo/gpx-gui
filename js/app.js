@@ -3,12 +3,17 @@
    ================================================================ */
 {
 const $ = id => document.getElementById(id);
-const glue = s => String(s).replace(/ /g, '\u00a0');                  // 數字和單位不要被拆到兩行
+const locale = () => tx('zh-TW', 'en-US');
+/* 數字和單位不要被拆到兩行 */
+const glue = s => (LANG === 'en' ? String(s).replace(/(\d%?) (?=(?:s|m|h|km|min|bpm|rpm|steps)\b)/g, '$1\u00a0').replace(/id-run/g, 'id\u2011run') : String(s).replace(/ /g, '\u00a0'));
+/* 標題整句不斷行，只准在標點後面換（Safari 不會自己認標點，要放零寬空格） */
+const phrase = s => (LANG === 'en' ? glue(s) : glue(s).replace(/([，、；])/g, '$1\u200b').replace(/（/g, '\u200b（'));
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const RED = '#db0029', BLUE = '#0057d9', INK = '#000000', SUB = '#5c5c5c', LINE = '#d8d8d8';
 const isRide = () => S.sport === 'ride', byKph = () => S.sport !== 'run';      // 跑步看配速，騎車和健走看時速
 const speedText = p => (byKph() ? fmtKph(p) : fmtPace(p));
 const speedUnit = () => (byKph() ? 'km/h' : '/km');
+const cadence = () => (isRide() ? tx('踏頻', 'Cadence') : tx('步頻', 'Cadence'));
 
 const S = { raw: null, text: null, A: null, R: null, plan: null, sport: 'run', purpose: 'auto', maxHr: null, len: null, target: null, sample: true, id: null, prev: null, runs: [] };
 
@@ -41,13 +46,32 @@ const store = {
   clear() { return this.ask('readwrite', s => s.clear()); },
 };
 
+/* ---------- 語言 ---------- */
+const fixed = [['data-en', null], ['data-en-label', 'aria-label'], ['data-en-hint', 'placeholder']].flatMap(([key, attr]) =>
+  [...document.querySelectorAll(`[${key}]`)].map(el => ({ el, attr, zh: attr ? el.getAttribute(attr) : el.textContent, en: el.getAttribute(key) })));
+const fill = f => { if (f.attr) f.el.setAttribute(f.attr, tx(f.zh, f.en)); else f.el.textContent = tx(f.zh, f.en); };
+const fromUrl = () => ({ '#en': 'en', '#zh': 'zh' })[location.hash];           // 網址加 #en 會直接開英文版，方便分享
+const firstLang = () => fromUrl() || pref.get('lang') || (/^zh/i.test(navigator.language || 'zh') ? 'zh' : 'en');
+function applyLang() {
+  document.documentElement.lang = tx('zh-Hant-TW', 'en');
+  fixed.forEach(fill);
+  $('lang').lang = tx('en', 'zh-Hant');
+  if (map) { zoomer?.remove(); zoomer = L.control.zoom({ position: 'topright', zoomInTitle: tx('放大', 'Zoom in'), zoomOutTitle: tx('縮小', 'Zoom out') }).addTo(map); }
+}
+function setLang(l) {
+  LANG = l; pref.set('lang', l);
+  try { history.replaceState(null, '', '#' + l); } catch { /* 有些預覽環境不給改網址 */ }
+  applyLang(); say('');
+  if (S.raw) { compute(); render(); }
+}
+
 /* ---------- 讀檔 ---------- */
 function say(msg) { $('alert').textContent = msg || ''; $('alert').hidden = !msg; if (msg) $('alert').scrollIntoView({ block: 'nearest' }); }
 
 async function readFile(file) {
   const ext = file.name.toLowerCase().match(/\.(\w+)(\.gz)?$/)?.[1];
-  if (ext === 'fit') throw new GpxError(`「${file.name}」是 FIT 檔。請在匯出時改選 GPX 格式。`);
-  if (ext === 'zip') throw new GpxError(`「${file.name}」是壓縮檔。請先解開，再選裡面的 .gpx。`);
+  if (ext === 'fit') throw new GpxError(tx(`「${file.name}」是 FIT 檔。請在匯出時改選 GPX 格式。`, `“${file.name}” is a FIT file. Choose GPX when you export.`));
+  if (ext === 'zip') throw new GpxError(tx(`「${file.name}」是壓縮檔。請先解開，再選裡面的 .gpx。`, `“${file.name}” is a zip file. Unzip it first, then pick the .gpx inside.`));
   if (/\.gz$/i.test(file.name)) return new Response(file.stream().pipeThrough(new DecompressionStream('gzip'))).text();
   return file.text();
 }
@@ -60,7 +84,7 @@ async function importFiles(files) {
       good.push({ text, raw, sport });
     } catch (e) {
       if (!(e instanceof GpxError)) console.error(e);
-      bad.push(e instanceof GpxError ? e.message : `「${file.name}」讀不出來。請確認它是 GPX 檔。`);
+      bad.push(e instanceof GpxError ? e.message : tx(`「${file.name}」讀不出來。請確認它是 GPX 檔。`, `“${file.name}” can’t be read. Check that it’s a GPX file.`));
     }
   }
   say(bad.join(' '));
@@ -78,17 +102,29 @@ function show(raw, sport, { text = null, sample = false, purpose = 'auto' } = {}
   S.id = sample ? null : idOf(S.A);
 }
 function compute() {
+  if (S.sample) S.raw = sampleActivity();                // 範例的名稱跟著語言換
   S.A = buildActivity(S.raw, S.sport);
   S.R = review(S.A, { purpose: S.purpose, maxHr: S.maxHr, target: S.target });
   S.plan = S.R?.plan || null;
   S.prev = findPrev();
 }
+const slim = tips => tips.map(t => ({ title: t.title, goal: t.goal }));
 async function remember() {
   if (S.sample || !S.A.timed) return;
   const { A, R } = S, old = S.runs.find(r => r.id === S.id);
-  const rec = { id: S.id, name: A.name, sport: S.sport, purpose: S.purpose, kind: R.purpose, start: A.start, total: A.total, moving: A.moving, elapsed: A.elapsed, numbers: JSON.parse(JSON.stringify(R.numbers)), headline: R.headline, tips: R.tips.map(t => ({ title: t.title, goal: t.goal || null })), text: S.text || old?.text };
+  const rec = { id: S.id, name: S.raw.name, sport: S.sport, purpose: S.purpose, kind: R.purpose, start: A.start, total: A.total, moving: A.moving, elapsed: A.elapsed, numbers: JSON.parse(JSON.stringify(R.numbers)), tips: slim(R.tips), lang: LANG, maxHr: S.maxHr, target: S.target, text: S.text || old?.text };
   S.runs = [...S.runs.filter(r => r.id !== rec.id), rec].sort((a, b) => b.start - a.start);
   await store.put(rec);
+}
+/* 上次的建議是用當時的語言存的；換了語言，就拿那次的原檔重算一次 */
+function tipsOf(r) {
+  if ((r.lang || 'zh') !== LANG && r.text) {
+    try {
+      const B = buildActivity(parseGPX(r.text, r.name), r.sport);
+      Object.assign(r, { tips: slim(review(B, { purpose: r.purpose, maxHr: r.maxHr ?? S.maxHr, target: r.target }).tips), lang: LANG }); store.put(r);
+    } catch { /* 算不出來就留著原本的文字 */ }
+  }
+  return r.tips;
 }
 /* 上一次同類、距離差不多的活動 */
 function findPrev() {
@@ -99,44 +135,55 @@ async function refreshHistory() { const all = await store.all(); if (all) S.runs
 
 /* ---------- 整頁 ---------- */
 function render() {
-  const { A, R } = S;
-  const note = S.sample ? '這是範例。匯入你的 GPX，下面就會換成你的資料。檔案只在這台裝置上分析，不會上傳。'
-    : !A.timed ? '這份 GPX 沒有時間，只看得到路線和高度。要看配速，請匯出「活動」，不要匯出「路線」。' : '';
+  const { A, R } = S, site = tx('GPX 運動講評', 'GPX Workout Review');
+  const note = S.sample ? tx('這是範例。匯入你的 GPX，下面就會換成你的資料。檔案只在這台裝置上分析，不會上傳。', 'This is a sample. Import your GPX and everything below becomes yours. Files are analyzed on this device and never uploaded.')
+    : !A.timed ? tx('這份 GPX 沒有時間，只看得到路線和高度。要看配速，請匯出「活動」，不要匯出「路線」。', 'This GPX has no timestamps, so there’s only a route and elevation. For pace, export the activity, not the route.') : '';
   $('note').textContent = note; $('note').hidden = !note;
   renderFacts(); drawMap(); renderReview(); renderCompare(); renderNext(); drawCharts(); renderSplits(); renderHistory();
   for (const id of ['review', 'next']) $(id).hidden = !R;
   $('copyText').hidden = !R;
-  $('chartTitle').textContent = !A.timed ? '高度變化' : byKph() ? '速度變化' : '配速變化';
+  $('chartTitle').textContent = !A.timed ? tx('高度變化', 'Elevation') : byKph() ? tx('速度變化', 'Speed over distance') : tx('配速變化', 'Pace over distance');
   $('pace').hidden = !A.timed && !A.E;
-  document.title = S.sample ? 'GPX 運動講評' : `${A.name}｜GPX 運動講評`;
+  document.title = S.sample ? site : tx(`${A.name}｜${site}`, `${A.name} | ${site}`);
 }
 
+const whole = v => Math.round(v).toLocaleString(locale());
+/* 距離以外的數字。圖和網頁共用同一份 */
+function figures() {
+  const { A } = S, hr = A.hr(), cad = A.cad(), pwr = A.pwr(), f = [];
+  if (A.timed) f.push([tx('移動時間', 'Moving time'), fmtTime(A.moving)], byKph() ? [tx('移動均速', 'Moving speed'), fmtKph(A.pace(0, A.total)), 'km/h'] : [tx('平均配速', 'Average pace'), fmtPace(A.pace(0, A.total)), '/km']);
+  if (A.gain !== null) f.push([tx('爬升', 'Climb'), whole(A.gain), 'm']);
+  if (hr) f.push([tx('平均心率', 'Average HR'), Math.round(hr), 'bpm']);
+  if (cad) f.push([cadence(), Math.round(cad), isRide() ? 'rpm' : 'spm']);
+  if (pwr) f.push([tx('平均功率', 'Average power'), Math.round(pwr), 'W']);
+  if (A.timed) f.push([tx('總時間', 'Total time'), fmtTime(A.elapsed)]);
+  if (A.loss !== null) f.push([tx('下降', 'Descent'), whole(A.loss), 'm']);
+  if (A.E) f.push([tx('最高點', 'Highest point'), whole(Math.max(...A.E)), 'm']);
+  return f.slice(0, 6);
+}
+const bigDist = () => (S.A.total / 1000).toFixed(S.A.total >= 99950 ? 1 : 2);
 function renderFacts() {
-  const { A } = S, hr = A.hr(), cad = A.cad(), pwr = A.pwr();
+  const { A } = S;
   $('name').textContent = A.name;
-  $('when').textContent = A.start ? new Date(A.start).toLocaleString('zh-TW', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : '沒有時間資料';
+  $('when').textContent = A.start ? new Date(A.start).toLocaleString(locale(), { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : tx('沒有時間資料', 'No timestamps');
   $('sport').value = S.sport;
-  $('dist').textContent = (A.total / 1000).toFixed(A.total >= 99950 ? 1 : 2);
-  const f = [];
-  if (A.timed) f.push(['移動時間', fmtTime(A.moving)], byKph() ? ['移動均速', fmtKph(A.pace(0, A.total)), 'km/h'] : ['平均配速', fmtPace(A.pace(0, A.total)), '/km']);
-  if (A.gain !== null) f.push(['爬升', Math.round(A.gain).toLocaleString(), 'm']);
-  if (hr) f.push(['平均心率', Math.round(hr), 'bpm']);
-  if (cad) f.push([isRide() ? '踏頻' : '步頻', Math.round(cad), isRide() ? 'rpm' : 'spm']);
-  if (pwr) f.push(['平均功率', Math.round(pwr), 'W']);
-  if (A.timed) f.push(['總時間', fmtTime(A.elapsed)]);
-  if (A.loss !== null && f.length < 6) f.push(['下降', Math.round(A.loss).toLocaleString(), 'm']);
-  if (A.E && f.length < 6) f.push(['最高點', Math.round(Math.max(...A.E)).toLocaleString(), 'm']);
-  $('figures').innerHTML = f.slice(0, 6).map(([k, v, u]) => `<div><dt>${k}</dt><dd>${v}${u ? `<small>${u}</small>` : ''}</dd></div>`).join('');
+  $('dist').textContent = bigDist();
+  $('figures').innerHTML = figures().map(([k, v, u]) => `<div><dt>${k}</dt><dd>${v}${u ? `<small>${u}</small>` : ''}</dd></div>`).join('');
 }
 
 /* ---------- 軌跡圖 ---------- */
+const NLSC = () => `<a href="https://maps.nlsc.gov.tw/">${tx('內政部國土測繪中心', 'NLSC Taiwan')}</a>`;
 const BASES = {
-  osm: ['街道圖', 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, referrerPolicy: 'strict-origin-when-cross-origin', attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }],
-  emap: ['臺灣電子地圖', 'https://wmts.nlsc.gov.tw/wmts/EMAP5/default/GoogleMapsCompatible/{z}/{y}/{x}', { maxZoom: 19, attribution: '<a href="https://maps.nlsc.gov.tw/">內政部國土測繪中心</a>' }, true],
-  photo: ['臺灣空照圖', 'https://wmts.nlsc.gov.tw/wmts/PHOTO2/default/GoogleMapsCompatible/{z}/{y}/{x}', { maxZoom: 19, attribution: '<a href="https://maps.nlsc.gov.tw/">內政部國土測繪中心</a>' }, true],
-  none: ['只看軌跡'],
+  osm: { name: ['街道圖', 'Street map'], url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', by: () => '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' },
+  emap: { name: ['臺灣電子地圖', 'Taiwan map'], url: 'https://wmts.nlsc.gov.tw/wmts/EMAP5/default/GoogleMapsCompatible/{z}/{y}/{x}', by: NLSC, tw: true },
+  photo: { name: ['臺灣空照圖', 'Taiwan aerial'], url: 'https://wmts.nlsc.gov.tw/wmts/PHOTO2/default/GoogleMapsCompatible/{z}/{y}/{x}', by: NLSC, tw: true },
+  none: { name: ['只看軌跡', 'Track only'] },
 };
-let map, tiles, layers = [], cursor, spanLine, routeBox;
+let map, zoomer, tiles, layers = [], cursor, spanLine, routeBox;
+
+/* 兩套配色。中間是一般速度，越快越紅、越慢越藍；深色底的紅和藍調亮，才看得清楚 */
+const ON_LIGHT = { ink: '#000', paper: '#fff', sub: SUB, red: [219, 0, 41], blue: [0, 87, 217] };
+const ON_DARK = { ink: '#fff', paper: '#000', sub: '#b8b8b8', red: [255, 58, 84], blue: [77, 148, 255] };
 
 /* 每個點比平均快多少，換成 −1（慢）到 1（快） */
 function heat(A) {
@@ -145,21 +192,22 @@ function heat(A) {
   const scale = clamp(quantile(d.map(Math.abs), 0.92), 0.04, 0.7);
   return d.map(v => clamp(v / scale, -1, 1));
 }
-function heatColor(v) {
-  const k = Math.min(1, Math.abs(v) * 1.15), t = k * k * (3 - 2 * k), c = v > 0 ? [219, 0, 41] : [0, 87, 217];
-  return `rgb(${c.map(x => Math.round(x * t)).join(',')})`;
+function heatColor(v, skin) {
+  const k = Math.min(1, Math.abs(v) * 1.15), t = k * k * (3 - 2 * k), mid = skin.ink === '#fff' ? 255 : 0;
+  return `rgb(${(v > 0 ? skin.red : skin.blue).map(x => Math.round(mid + (x - mid) * t)).join(',')})`;
 }
-const HEAT_STEPS = 10;
-/* 把軌跡切成同色的線段：[{color, pts}] */
+/* 每個軌跡點的快慢，分成 −steps 到 steps 級 */
+const levels = (A, steps) => { const h = heat(A), end = A.x.length - 1; return A.points.map((_, i) => Math.round(h[Math.min(end, Math.round(A.D[i] / A.g))] * steps)); };
+/* 地圖上的軌跡：切成同色的線段 [{color, pts}] */
 function routePieces(A) {
-  const h = heat(A), out = []; let piece = null;
+  const steps = 10, all = levels(A, steps), out = []; let piece = null;
   A.points.forEach((p, i) => {
-    const lv = Math.round(h[Math.min(A.x.length - 1, Math.round(A.D[i] / A.g))] * HEAT_STEPS);
+    const lv = all[i];
     if (p.brk || !piece) { piece = { lv, pts: [p] }; out.push(piece); }
     else if (lv !== piece.lv) { piece.pts.push(p); piece = { lv, pts: [p] }; out.push(piece); }
     else piece.pts.push(p);
   });
-  return out.filter(s => s.pts.length > 1).map(s => ({ color: heatColor(s.lv / HEAT_STEPS), pts: s.pts }));
+  return out.filter(s => s.pts.length > 1).map(s => ({ color: heatColor(s.lv / steps, ON_LIGHT), pts: s.pts }));
 }
 const inTaiwan = p => p.lat > 21.8 && p.lat < 26.5 && p.lon > 118 && p.lon < 122.3;
 
@@ -168,7 +216,6 @@ function initMap() {
   const touch = matchMedia('(pointer: coarse)').matches;
   map = L.map('map', { zoomControl: false, scrollWheelZoom: false, dragging: !touch, zoomSnap: 0.25, zoomDelta: 0.75, preferCanvas: true });
   map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
-  L.control.zoom({ position: 'topright', zoomInTitle: '放大', zoomOutTitle: '縮小' }).addTo(map);
   map.on('focus click', () => map.scrollWheelZoom.enable()).on('blur mouseout', () => map.scrollWheelZoom.disable());
   map.on('mousemove', e => {                       // 滑過軌跡，圖表跟著標出位置
     const { A } = S, at = e.containerPoint; let best = 24, k = -1;
@@ -181,17 +228,17 @@ function initMap() {
 const fitPad = () => ({ paddingTopLeft: [36, 76], paddingBottomRight: [36, 40], animate: false });
 
 function setBase(key) {
-  const tw = inTaiwan(S.A.points[0]), list = Object.entries(BASES).filter(([, b]) => !b[3] || tw);
-  if (!list.some(([k]) => k === key)) key = 'osm';
-  $('base').innerHTML = list.map(([k, b]) => `<option value="${k}">${b[0]}</option>`).join('');
+  const tw = inTaiwan(S.A.points[0]), list = Object.keys(BASES).filter(k => !BASES[k].tw || tw);
+  if (!list.includes(key)) key = 'osm';
+  $('base').innerHTML = list.map(k => `<option value="${k}">${tx(...BASES[k].name)}</option>`).join('');
   $('base').value = key; $('mapNote').hidden = true;
   if (!map) return;
   tiles?.remove(); tiles = null;
-  const [, url, opt] = BASES[key];
+  const { url, by } = BASES[key];
   if (!url) return;
   let loaded = 0, failed = 0;
-  tiles = L.tileLayer(url, opt).on('tileload', () => { loaded++; $('mapNote').hidden = true; }).on('tileerror', () => {
-    if (++failed >= 3 && !loaded) { tiles?.remove(); tiles = null; $('mapNote').textContent = '這裡載不到底圖，先看軌跡。'; $('mapNote').hidden = false; }
+  tiles = L.tileLayer(url, { maxZoom: 19, referrerPolicy: 'strict-origin-when-cross-origin', attribution: by() }).on('tileload', () => { loaded++; $('mapNote').hidden = true; }).on('tileerror', () => {
+    if (++failed >= 3 && !loaded) { tiles?.remove(); tiles = null; $('mapNote').textContent = tx('這裡載不到底圖，先看軌跡。', 'No background map available here.'); $('mapNote').hidden = false; }
   }).addTo(map);
 }
 
@@ -201,12 +248,13 @@ const pin = (p, html, cls, size) => L.marker([p.lat, p.lon], { icon: L.divIcon({
 function placePins() {
   pins.forEach(m => m.remove()); pins = [];
   const { A } = S, P = A.points, a = P[0], b = P[P.length - 1], px = p => map.latLngToContainerPoint([p.lat, p.lon]), taken = [];
-  const put = (p, html, cls, size) => { taken.push(px(p)); pins.push(pin(p, html, cls, size).addTo(map)); };
-  if (px(a).distanceTo(px(b)) < 28) put(b, '起／終', '', [48, 24]); else { put(a, '起', '', [24, 24]); put(b, '終', '', [24, 24]); }
+  const put = (p, html, cls, size) => { const { x, y } = px(p); taken.push({ x, y, w: size[0] }); pins.push(pin(p, html, cls, size).addTo(map)); };
+  const start = [tx('起', 'Start'), '', [tx(24, 42), 24]], end = [tx('終', 'Finish'), '', [tx(24, 50), 24]];
+  if (px(a).distanceTo(px(b)) < tx(28, 50)) put(b, tx('起／終', 'Start, finish'), '', [tx(48, 86), 24]); else { put(a, ...start); put(b, ...end); }
   const every = A.total > 60000 ? 10000 : A.total > 16000 ? 5000 : 1000;
   for (let d = every; d < A.total - every * 0.1; d += every) {
-    const q = A.pos[Math.round(d / A.g)], p = { lat: q[0], lon: q[1] }, at = px(p);
-    if (!taken.some(t => Math.abs(t.x - at.x) < 25 && Math.abs(t.y - at.y) < 21)) put(p, String(d / 1000), 'km', [d >= 10000 ? 22 : 17, 18]);
+    const q = A.pos[Math.round(d / A.g)], p = { lat: q[0], lon: q[1] }, at = px(p), w = d >= 10000 ? 22 : 17;
+    if (!taken.some(t => Math.abs(t.x - at.x) < (t.w + w) / 2 + 4 && Math.abs(t.y - at.y) < 22)) put(p, String(d / 1000), 'km', [w, 18]);
   }
 }
 function drawMap() {
@@ -214,12 +262,12 @@ function drawMap() {
   $('legend').hidden = !A.timed;
   if (!map) { plainMap(); setBase('none'); return; }
   layers.forEach(l => l.remove()); layers = []; cursor?.remove(); cursor = null; spanLine?.remove(); spanLine = null;
-  const pieces = routePieces(A), ll = p => [p.lat, p.lon], add = l => { l.addTo(map); layers.push(l); return l; };
-  const whole = []; let run = null;
-  A.points.forEach(p => { if (p.brk || !run) { run = []; whole.push(run); } run.push(ll(p)); });
-  routeBox = L.latLngBounds(whole.flat()); map.fitBounds(routeBox, fitPad());
-  add(L.polyline(whole, { color: '#fff', weight: 11, opacity: 1, interactive: false }));
-  pieces.forEach(s => add(L.polyline(s.pts.map(ll), { color: s.color, weight: 6, opacity: 1, interactive: false })));
+  const ll = p => [p.lat, p.lon], add = l => { l.addTo(map); layers.push(l); return l; };
+  const line = []; let run = null;
+  A.points.forEach(p => { if (p.brk || !run) { run = []; line.push(run); } run.push(ll(p)); });
+  routeBox = L.latLngBounds(line.flat()); map.fitBounds(routeBox, fitPad());
+  add(L.polyline(line, { color: '#fff', weight: 11, opacity: 1, interactive: false }));
+  routePieces(A).forEach(s => add(L.polyline(s.pts.map(ll), { color: s.color, weight: 6, opacity: 1, interactive: false })));
   setBase(pref.get('base') || 'osm'); placePins();
 }
 /* Leaflet 沒載到的時候，自己畫一張靜態的 */
@@ -230,22 +278,22 @@ function plainMap() {
 }
 
 /* ---------- 圖表、地圖、表格共用的游標 ---------- */
-function point(k, fromMap) {
+function point(k) {
   const { A } = S; k = clamp(k, 0, A.x.length - 1); S.at = k;
   if (map) {
     if (!cursor) cursor = L.circleMarker(A.pos[k], { radius: 9, color: '#fff', weight: 3, fillColor: '#000', fillOpacity: 1, interactive: false }).addTo(map);
     cursor.setLatLng(A.pos[k]).bringToFront();
   }
   moveCross(k);
-  const parts = [[(A.x[k] / 1000).toFixed(2), '公里']];
+  const parts = [[(A.x[k] / 1000).toFixed(2), tx('公里', 'km')]];
   if (A.timed) parts.push([speedText(A.paceLine[k]), speedUnit()]);
-  if (A.E) parts.push([Math.round(A.E[k]), '公尺高']);
-  if (ok(A.hrLine?.[k])) parts.push([Math.round(A.hrLine[k]), '心率']);
-  if (ok(A.cadLine?.[k])) parts.push([Math.round(A.cadLine[k]), isRide() ? '踏頻' : '步頻']);
+  if (A.E) parts.push([Math.round(A.E[k]), tx('公尺高', 'm elevation')]);
+  if (ok(A.hrLine?.[k])) parts.push([Math.round(A.hrLine[k]), tx('心率', 'bpm')]);
+  if (ok(A.cadLine?.[k])) parts.push([Math.round(A.cadLine[k]), tx(cadence(), isRide() ? 'rpm' : 'steps/min')]);
   $('readout').innerHTML = parts.map(([v, u]) => `<span><b>${v}</b> ${u}</span>`).join('');
 }
 function unpoint() { cursor?.remove(); cursor = null; S.at = null; moveCross(null); readoutHint(); }
-function readoutHint() { $('readout').textContent = '在圖上移動，軌跡圖會標出同一個位置。'; }
+function readoutHint() { $('readout').textContent = tx('在圖上移動，軌跡圖會標出同一個位置。', 'Move over the chart to see the same spot on the map.'); }
 function markSpan(a, b) {
   spanLine?.remove(); spanLine = null;
   if (!map || a === null) return;
@@ -253,53 +301,60 @@ function markSpan(a, b) {
 }
 
 /* ---------- 講評 ---------- */
-const LEVEL = { good: '好', mid: '可再修', bad: '要改', info: '' };
+const LEVEL = { good: ['好', 'Good'], mid: ['可再修', 'Improve'], bad: ['要改', 'Fix'], info: ['', ''] };
+const say2 = list => list.join(tx('', ' '));               // 中文句子直接相連，英文中間要空格
 function renderReview() {
   const { R, A } = S; if (!R) return;
-  $('headline').textContent = glue(R.headline);
-  $('lead').textContent = glue(R.lead.join(''));
+  $('headline').textContent = phrase(R.headline);
+  $('lead').textContent = glue(say2(R.lead));
   $('intent').hidden = S.sport !== 'run';
   document.querySelectorAll('[name=purpose]').forEach(i => { i.checked = i.value === R.purpose; });
   $('maxHr').value = S.maxHr || ''; $('maxHr').parentElement.hidden = !A.hasHr;
   const notes = [...A.notes];
-  if (R.noReps) notes.unshift('沒有找到重複三趟以上的快跑段落，先用「拚速度」的標準講評。');
-  if (A.hasHr && !S.maxHr && S.sport === 'run') notes.push('填入最大心率，可以多看一項強度。');
-  $('notes').textContent = notes.join(' ');
-  $('checks').innerHTML = '<li class="key"><span>灰色是建議範圍，黑色是這次</span></li>' + R.checks.map(c => `<li class="${c.level}"><b>${c.label}</b><p>${glue(c.value)}<span>${glue(c.note)}</span></p><div class="ruler" aria-hidden="true"><i style="left:${c.zone[0] * 100}%;width:${(c.zone[1] - c.zone[0]) * 100}%"></i><u style="left:${c.at * 100}%"></u></div><em>${LEVEL[c.level]}</em></li>`).join('');
+  if (R.noReps) notes.unshift(tx('沒有找到重複三趟以上的快跑段落，先用「拚速度」的標準講評。', 'No set of three or more fast reps was found, so this is reviewed as a hard run.'));
+  if (A.hasHr && !S.maxHr && S.sport === 'run') notes.push(tx('填入最大心率，可以多看一項強度。', 'Enter your max heart rate to check intensity too.'));
+  $('notes').textContent = say2(notes);
+  $('checks').innerHTML = `<li class="key"><span>${tx('灰色是建議範圍，黑色是這次', 'Gray is the suggested range, black is this time')}</span></li>` + R.checks.map(c => `<li class="${c.level}"><b>${c.label}</b><p>${glue(c.value)}<span>${glue(c.note)}</span></p><div class="ruler" aria-hidden="true"><i style="left:${c.zone[0] * 100}%;width:${(c.zone[1] - c.zone[0]) * 100}%"></i><u style="left:${c.at * 100}%"></u></div><em>${tx(...LEVEL[c.level])}</em></li>`).join('');
 }
 
 /* ---------- 和上次比 ---------- */
-const goalText = (v, unit) => (!ok(v) ? '–' : unit === 'pace' ? fmtPace(v) : unit === 'kph' ? `${fmtKph(v)} km/h` : unit === 'km' ? `${fmtKm(v)} 公里` : unit === 'm' ? `${Math.round(v)} 公尺` : unit === 'time' ? fmtTime(v) : unit === '%' ? `${v < 0 ? '−' : ''}${pct(v)}%` : String(Math.round(v)));
+const goalText = (v, unit) => (!ok(v) ? '–' : unit === 'pace' ? fmtPace(v) : unit === 'kph' ? `${fmtKph(v)} km/h` : unit === 'km' ? tx(`${fmtKm(v)} 公里`, `${fmtKm(v)} km`) : unit === 'm' ? tx(`${Math.round(v)} 公尺`, `${Math.round(v)} m`) : unit === 'time' ? fmtTime(v) : unit === '%' ? signed(v) : String(Math.round(v)));
+/* 目標的說法。均速存的是每公里秒數，所以上下限和看到的數字相反 */
+function aimText(g) {
+  const top = 'max' in g, v = goalText(top ? g.max : g.min, g.unit), speed = g.unit === 'kph' || g.unit === 'pace';
+  return tx(`目標${top !== (g.unit === 'kph') ? '不超過' : '至少'} ${v}`, `target ${v} or ${speed ? (top ? 'faster' : 'slower') : top ? 'less' : 'more'}`);
+}
 function renderCompare() {
   const p = S.prev, box = $('compare'); box.hidden = !p; if (!p) return;
-  const a = p.numbers, b = S.R.numbers, rows = [], day = new Date(p.start).toLocaleDateString('zh-TW', { month: 'long', day: 'numeric' });
+  const a = p.numbers, b = S.R.numbers, rows = [], day = new Date(p.start).toLocaleDateString(locale(), { month: tx('long', 'short'), day: 'numeric' });
   const add = (name, k, show, diff) => { if (ok(a[k]) && ok(b[k])) rows.push(`<tr><td class="l">${name}</td><td>${show(a[k])}</td><td>${show(b[k])}</td><td>${diff(b[k], a[k])}</td></tr>`); };
-  const say = (d, up, down, tail = '') => (d === 0 ? '一樣' : `${d > 0 ? up : down} ${Math.abs(d)}${tail}`), r1 = v => Math.round(v * 10) / 10;
-  const num = (up, down, tail) => (x, y) => say(gap(x, y), up, down, tail), per = (x, y) => say(r1(r1(x) - r1(y)), '多', '少', '%');
-  add('距離', 'total', v => fmtKm(v, 2), (x, y) => say(Math.round((x - y) / 10) / 100, '多', '少'));
-  if (byKph()) add('移動均速', 'pace', fmtKph, (x, y) => say(r1(r1(3600 / x) - r1(3600 / y)), '快', '慢'));
-  else add('平均配速', 'pace', fmtPace, num('慢', '快', ' 秒'));
-  add('每趟配速', 'repPace', fmtPace, num('慢', '快', ' 秒'));
-  add('平均心率', 'hr', v => Math.round(v), num('高', '低', ' 下'));
-  add('後半掉速', 'halfPct', v => goalText(v, '%'), per); add('心率漂移', 'drift', v => goalText(v, '%'), per); add('配速起伏', 'cv', v => goalText(v, '%'), per);
-  add('步頻', 'cad', v => Math.round(v), num('多', '少')); add('爬升速率', 'vam', v => Math.round(v), num('快', '慢', ' m/h')); add('停留比例', 'stopPct', v => goalText(v, '%'), per);
-  const done = p.tips.filter(t => t.goal && ok(b[t.goal.k])).map(t => {
-    const g = t.goal, v = b[g.k], hit = 'max' in g ? v <= g.max : v >= g.min, aim = `${'max' in g ? '目標不超過' : '目標至少'} ${goalText('max' in g ? g.max : g.min, g.unit)}`;
-    return `<li><b>${hit ? '做到了' : '還沒'}</b><p>${esc(t.title)}<span>${g.name}：上次 ${goalText(a[g.k], g.unit)}，這次 ${goalText(v, g.unit)}，${aim}</span></p></li>`;
+  const r1 = v => Math.round(v * 10) / 10, FAST = [['快', 'faster'], ['慢', 'slower']], MORE = [['多', 'more'], ['少', 'less']], HIGH = [['高', 'higher'], ['低', 'lower']], flip = q => [q[1], q[0]];
+  const tell = (d, [up, down], [zu, eu] = ['', '']) => { const n = Math.abs(d), w = d > 0 ? up : down; return d === 0 ? tx('一樣', 'Same') : tx(`${w[0]} ${n}${zu}`, `${n}${eu} ${w[1]}`); };
+  const num = (words, unit) => (x, y) => tell(gap(x, y), words, unit), per = (x, y) => tell(r1(r1(x) - r1(y)), MORE, ['%', '%']), int = v => Math.round(v), share = v => goalText(v, '%'), sec = [' 秒', ' s'];
+  add(tx('距離', 'Distance'), 'total', v => fmtKm(v, 2), (x, y) => tell(Math.round((x - y) / 10) / 100, MORE, [' 公里', ' km']));
+  if (byKph()) add(tx('移動均速', 'Moving speed'), 'pace', fmtKph, (x, y) => tell(r1(r1(3600 / x) - r1(3600 / y)), FAST, [' km/h', ' km/h']));
+  else add(tx('平均配速', 'Average pace'), 'pace', fmtPace, num(flip(FAST), sec));
+  add(tx('每趟配速', 'Rep pace'), 'repPace', fmtPace, num(flip(FAST), sec));
+  add(tx('平均心率', 'Average HR'), 'hr', int, num(HIGH, [' 下', ' bpm']));
+  add(tx('後半掉速', 'Second-half fade'), 'halfPct', share, per); add(tx('心率漂移', 'HR drift'), 'drift', share, per); add(tx('配速起伏', 'Pace variation'), 'cv', share, per);
+  add(cadence(), 'cad', int, num(MORE)); add(tx('爬升速率', 'Climb rate'), 'vam', int, num(FAST, [' m/h', ' m/h'])); add(tx('停留比例', 'Share of stops'), 'stopPct', share, per);
+  const done = tipsOf(p).filter(t => t.goal && ok(b[t.goal.k])).map(t => {
+    const g = t.goal, v = b[g.k], hit = 'max' in g ? v <= g.max : v >= g.min, was = goalText(a[g.k], g.unit), now = goalText(v, g.unit);
+    return `<li><b>${hit ? tx('做到了', 'Done') : tx('還沒', 'Not yet')}</b><p>${esc(t.title)}<span>${tx(`${g.name}：上次 ${was}，這次 ${now}，${aimText(g)}`, `${g.name}: ${was} last time, ${now} this time, ${aimText(g)}`)}</span></p></li>`;
   });
-  $('compareBody').innerHTML = `<div class="scroll"><table><thead><tr><th class="l">項目</th><th>${day}</th><th>這次</th><th>差別</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>${done.length ? `<h3>上次說要改的</h3><ul class="done">${done.join('')}</ul>` : ''}`;
+  $('compareBody').innerHTML = `<div class="scroll"><table><thead><tr><th class="l">${tx('項目', 'Item')}</th><th>${day}</th><th>${tx('這次', 'This time')}</th><th>${tx('差別', 'Change')}</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>${done.length ? `<h3>${tx('上次說要改的', 'What you set out to change')}</h3><ul class="done">${done.join('')}</ul>` : ''}`;
 }
 
 /* ---------- 下次 ---------- */
 function renderNext() {
   const { R, A, plan } = S; if (!R) return;
-  $('nextVerb').textContent = { run: '跑', ride: '騎', hike: '走' }[S.sport];
-  $('tips').innerHTML = R.tips.map(t => `<li><h3>${glue(t.title)}</h3><p>${glue(t.why)}</p><p>${glue(t.how)}</p></li>`).join('');
+  $('nextTitle').textContent = tx(`下次這樣${{ run: '跑', ride: '騎', hike: '走' }[S.sport]}`, 'Next time');
+  $('tips').innerHTML = R.tips.map(t => `<li><h3>${phrase(t.title)}</h3><p>${glue(t.why)}</p><p>${glue(t.how)}</p></li>`).join('');
   $('plan').hidden = !plan; if (!plan) return;
   $('target').textContent = fmtPace(plan.avg);
-  const save = Math.round(A.moving) - Math.round(Math.round(plan.avg) * A.total / 1000);
-  $('targetNote').textContent = `${fmtKm(A.total, 2)} 公里跑 ${fmtTime(Math.round(plan.avg) * A.total / 1000)}，${save === 0 ? '和這次一樣' : `比這次${save > 0 ? '快' : '慢'} ${fmtDur(Math.abs(save))}`}。`;
-  $('phases').innerHTML = plan.parts.map(p => `<div style="flex-grow:${Math.max(1, (p.to - p.from) / A.total * 3).toFixed(2)}"><strong>${fmtPace(p.pace)}</strong><b>${p.label}</b><span>${fmtKm(p.from)}–${fmtKm(p.to)} 公里</span></div>`).join('');
+  const time = Math.round(plan.avg) * A.total / 1000, save = Math.round(A.moving) - Math.round(time), far = fmtKm(A.total, 2), by = fmtDur(Math.abs(save));
+  $('targetNote').textContent = glue(tx(`${far} 公里跑 ${fmtTime(time)}，${save === 0 ? '和這次一樣' : `比這次${save > 0 ? '快' : '慢'} ${by}`}。`, `${far} km in ${fmtTime(time)}, ${save === 0 ? 'the same as this time' : `${by} ${save > 0 ? 'faster' : 'slower'} than this time`}.`));
+  $('phases').innerHTML = plan.parts.map(p => `<div style="flex-grow:${Math.max(1, (p.to - p.from) / A.total * 3).toFixed(2)}"><strong>${fmtPace(p.pace)}</strong><b>${p.label}</b><span>${fmtKm(p.from)}–${fmtKm(p.to)} ${tx('公里', 'km')}</span></div>`).join('');
 }
 function nudge(d) {
   S.target = clamp(Math.round(S.plan.avg) + d, 120, 900);
@@ -332,34 +387,36 @@ function drawCharts() {
     goal.forEach(p => { lo = Math.min(lo, p.v); hi = Math.max(hi, p.v); });
     const pad = Math.max((hi - lo) * 0.1, (Math.abs(avg) * 0.2 - (hi - lo)) / 2); lo -= pad; hi += pad;       // 很平均的一趟就該看起來很平
     const st = nice(hi - lo, small ? 4 : 5, ride ? [0.5, 1, 2, 5, 10, 20] : [5, 10, 15, 20, 30, 60, 120, 300, 600]), ticks = []; for (let t = Math.ceil(lo / st) * st; t <= hi; t += st) ticks.push(t);
-    const h = small ? 180 : 240, p = frame(ride ? '速度（公里／小時）' : '配速（每公里）', h, ticks, v => 1 - (clamp(v, lo, hi) - lo) / (hi - lo), t => (ride ? t : fmtPace(-t)));
+    const h = small ? 180 : 240, p = frame(ride ? tx('速度（公里／小時）', 'Speed (km/h)') : tx('配速（每公里）', 'Pace (per km)'), h, ticks, v => 1 - (clamp(v, lo, hi) - lo) / (hi - lo), t => (ride ? t : fmtPace(-t)));
     const line = path(p.Y, vals), ya = p.Y(avg), area = `${line}L${X(A.total).toFixed(1)} ${ya}L${X(0)} ${ya}Z`;
     out.push(`<clipPath id="up"><rect x="0" y="${p.top - 2}" width="${W}" height="${ya - p.top + 2}"/></clipPath><clipPath id="dn"><rect x="0" y="${ya}" width="${W}" height="${p.top + h - ya + 2}"/></clipPath>`);
     for (const [c, id] of [[RED, 'up'], [BLUE, 'dn']]) out.push(`<g clip-path="url(#${id})"><path d="${area}" fill="${c}" fill-opacity=".14"/><path d="${line}" fill="none" stroke="${c}" stroke-width="2.4" stroke-linejoin="round"/></g>`);
     out.push(`<path d="M${left} ${ya}H${W - right}" stroke="${INK}" stroke-width="1.5"/>`);
-    let last = '';
-    if (goal.length) { last = goal.map((g, i) => `${i ? 'L' : 'M'}${X(g.from).toFixed(1)} ${p.Y(g.v).toFixed(1)}H${X(g.to).toFixed(1)}`).join(''); out.push(`<path d="${last}" fill="none" stroke="${INK}" stroke-width="1.5" stroke-dasharray="6 4"/>`); }
-    A.stops.filter(s => s.sec >= 15).slice(0, 40).forEach(s => out.push(`<path d="M${X(s.at).toFixed(1)} ${p.top + h}v-9" stroke="${INK}" stroke-width="3"/>`));
-    $('chartKey').textContent = `實線是平均 ${ride ? `${fmtKph(A.pace(0, A.total))} km/h` : fmtPace(A.pace(0, A.total))}，紅色比平均快，藍色比平均慢。${goal.length ? '虛線是下次的目標。' : ''}${A.stops.some(q => q.sec >= 15) ? '底部的粗短線是停留的地方。' : ''}`;
+    if (goal.length) out.push(`<path d="${goal.map((g, i) => `${i ? 'L' : 'M'}${X(g.from).toFixed(1)} ${p.Y(g.v).toFixed(1)}H${X(g.to).toFixed(1)}`).join('')}" fill="none" stroke="${INK}" stroke-width="1.5" stroke-dasharray="6 4"/>`);
+    const halts = A.stops.filter(s => s.sec >= 15), mine = ride ? `${fmtKph(A.pace(0, A.total))} km/h` : fmtPace(A.pace(0, A.total));
+    halts.slice(0, 40).forEach(s => out.push(`<path d="M${X(s.at).toFixed(1)} ${p.top + h}v-9" stroke="${INK}" stroke-width="3"/>`));
+    $('chartKey').textContent = say2([tx(`實線是平均 ${mine}，紅色比平均快，藍色比平均慢。`, `The solid line is your average, ${mine}. Red is faster, blue is slower.`),
+      goal.length ? tx('虛線是下次的目標。', 'The dashed line is the target for next time.') : '', halts.length ? tx('底部的粗短線是停留的地方。', 'Short thick marks at the bottom show where you stopped.') : ''].filter(Boolean));
     panels.push({ Y: p.Y, v: k => vals[k] });
   }
   const simple = (title, vals, h, minSpan, fill) => {
     const real = vals.filter(ok); if (real.length < 2) return;
     let lo = quantile(real, 0.005), hi = quantile(real, 0.995); const gap = Math.max(minSpan - (hi - lo), 0); lo -= gap / 2 + (hi - lo) * 0.08; hi += gap / 2 + (hi - lo) * 0.08;
     const st = nice(hi - lo, 3, [2, 5, 10, 20, 50, 100, 200, 500, 1000]), ticks = []; for (let t = Math.ceil(lo / st) * st; t <= hi; t += st) ticks.push(t);
-    const p = frame(title, h, ticks, v => 1 - (clamp(v, lo, hi) - lo) / (hi - lo), t => (t || 0).toLocaleString()), line = path(p.Y, vals);
+    const p = frame(title, h, ticks, v => 1 - (clamp(v, lo, hi) - lo) / (hi - lo), t => whole(t || 0)), line = path(p.Y, vals);
     if (fill) out.push(`<path d="${line}L${X(A.total).toFixed(1)} ${p.top + h}L${left} ${p.top + h}Z" fill="#e4e4e4"/>`);
     out.push(`<path d="${line}" fill="none" stroke="${INK}" stroke-width="2" stroke-linejoin="round"/>`);
     panels.push({ Y: p.Y, v: k => vals[k] });
   };
-  if (A.E) simple('高度（公尺）', A.E, small ? 70 : 84, 20, true);
-  if (A.hrLine) simple('心率（每分鐘）', A.hrLine, small ? 90 : 110, 30);
-  if (A.cadLine) simple(isRide() ? '踏頻（每分鐘）' : '步頻（每分鐘）', A.cadLine, small ? 70 : 84, 24);
-  const foot = y - 14, marks = []; for (let d = 0; d <= A.total + 1; d += km * 1000) marks.push(`<text x="${X(d).toFixed(1)}" y="${foot + 18}" text-anchor="${d ? 'middle' : 'start'}">${d ? fmtKm(d) : '0 公里'}</text><path d="M${X(d).toFixed(1)} ${foot}v5" stroke="${INK}"/>`);
+  if (A.E) simple(tx('高度（公尺）', 'Elevation (m)'), A.E, small ? 70 : 84, 20, true);
+  if (A.hrLine) simple(tx('心率（每分鐘）', 'Heart rate (bpm)'), A.hrLine, small ? 90 : 110, 30);
+  if (A.cadLine) simple(tx(`${cadence()}（每分鐘）`, isRide() ? 'Cadence (rpm)' : 'Cadence (steps/min)'), A.cadLine, small ? 70 : 84, 24);
+  const foot = y - 14, marks = []; for (let d = 0; d <= A.total + 1; d += km * 1000) marks.push(`<text x="${X(d).toFixed(1)}" y="${foot + 18}" text-anchor="${d ? 'middle' : 'start'}">${d ? fmtKm(d) : tx('0 公里', '0 km')}</text><path d="M${X(d).toFixed(1)} ${foot}v5" stroke="${INK}"/>`);
   out.push(`<path d="M${left} ${foot}H${W - right}" stroke="${INK}"/>`, ...marks);
   out.push(`<g id="cross" visibility="hidden"><path d="M0 24V${foot}" stroke="${INK}"/>${panels.map(() => '<circle r="5" fill="#000" stroke="#fff" stroke-width="2"/>').join('')}</g>`);
-  box.innerHTML = `<svg viewBox="0 0 ${W} ${foot + 26}" height="${foot + 26}" role="img" aria-label="${esc(`${byKph() ? '速度' : '配速'}、高度、心率沿著距離的變化，數值都列在下面的分段表`)}">${out.join('')}</svg>`;
-  geo = { left, right, W, X, panels }; if (S.at == null) readoutHint(); else moveCross(S.at);
+  const about = tx(`${byKph() ? '速度' : '配速'}、高度、心率沿著距離的變化，數值都列在下面的分段表`, `${byKph() ? 'Speed' : 'Pace'}, elevation and heart rate along the distance. The splits table below lists the numbers`);
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${foot + 26}" height="${foot + 26}" role="img" aria-label="${esc(about)}">${out.join('')}</svg>`;
+  geo = { left, right, W, X, panels }; if (S.at == null) readoutHint(); else point(S.at);
 }
 function moveCross(k) {
   const g = document.getElementById('cross'); if (!g || !geo) return;
@@ -378,37 +435,116 @@ const splitName = (r, len) => (len >= 1000 || len % 1000 === 0 ? (r.full ? Strin
 function renderSplits() {
   const { A, R } = S, { len, rows, avg, goal } = table(), ride = byKph();
   const lens = [...new Set([A.total > 60000 ? null : 500, 1000, A.total > 8000 ? 5000 : null, A.total > 60000 ? 10000 : null, len])].filter(Boolean).sort((a, b) => a - b);
-  $('splitTitle').textContent = len === 1000 ? '每公里' : `每 ${distText(len)}`;
-  $('splitLen').innerHTML = '<legend class="hide">每段距離</legend>' + lens.map(l => `<label><input type="radio" name="len" value="${l}"${l === len ? ' checked' : ''}><span>${distText(l)}</span></label>`).join('');
-  const cols = [['公里', r => splitName(r, len)]];
+  $('splitTitle').textContent = len === 1000 ? tx('每公里', 'Splits per km') : tx(`每 ${distText(len)}`, `Splits every ${distText(len)}`);
+  $('splitLen').innerHTML = `<legend class="hide">${tx('每段距離', 'Split distance')}</legend>` + lens.map(l => `<label><input type="radio" name="len" value="${l}"${l === len ? ' checked' : ''}><span>${distText(l)}</span></label>`).join('');
+  const cols = [[tx('公里', 'km'), r => splitName(r, len)]];
   if (A.timed) {
     const dev = r => (ride ? 3600 / r.pace - 3600 / avg : avg - r.pace), max = Math.max(ride ? 1 : 12, ...rows.filter(r => r.full).map(r => Math.abs(dev(r))));
-    cols.push([ride ? '均速' : '配速', r => (ride ? fmtKph(r.pace) : fmtPace(r.pace)), ride ? fmtKph(avg) : fmtPace(avg)]);
+    cols.push([ride ? tx('均速', 'Speed') : tx('配速', 'Pace'), r => speedText(r.pace), speedText(avg)]);
     cols.push(['', r => { const v = clamp(dev(r) / max, -1, 1) * 50; return `<i><u style="${v >= 0 ? `left:50%;width:${v}%;background:${RED}` : `right:50%;width:${-v}%;background:${BLUE}`}"></u></i>`; }, '', 'bar']);
-    if (goal) cols.push(['下次', (r, i) => fmtPace(goal[i]), fmtPace(S.plan.avg), 'goal']);
-    if (A.hilly) cols.push(['換算平路', r => fmtPace(r.effort), fmtPace(A.effort(0, A.total))]);
+    if (goal) cols.push([tx('下次', 'Next'), (r, i) => fmtPace(goal[i]), fmtPace(S.plan.avg), 'goal']);
+    if (A.hilly) cols.push([tx('換算平路', 'Flat-adjusted'), r => fmtPace(r.effort), fmtPace(A.effort(0, A.total))]);
   }
-  if (A.hasHr) cols.push(['心率', r => (r.hr ? Math.round(r.hr) : '–'), Math.round(A.hr())]);
-  if (A.hasCad) cols.push([isRide() ? '踏頻' : '步頻', r => (r.cad ? Math.round(r.cad) : '–'), Math.round(A.cad())]);
-  if (A.pwr()) cols.push(['功率', r => (r.pwr ? Math.round(r.pwr) : '–'), Math.round(A.pwr())]);
-  if (A.gain !== null) cols.push(['爬升', r => Math.round(r.up), Math.round(A.gain)], ['下降', r => Math.round(r.down), Math.round(A.loss)]);
-  if (A.stops.length) cols.push(['停留', r => (r.stop ? fmtTime(r.stop) : ''), fmtTime(A.rest)]);
+  if (A.hasHr) cols.push([tx('心率', 'HR'), r => (r.hr ? Math.round(r.hr) : '–'), Math.round(A.hr())]);
+  if (A.hasCad) cols.push([cadence(), r => (r.cad ? Math.round(r.cad) : '–'), Math.round(A.cad())]);
+  if (A.pwr()) cols.push([tx('功率', 'Power'), r => (r.pwr ? Math.round(r.pwr) : '–'), Math.round(A.pwr())]);
+  if (A.gain !== null) cols.push([tx('爬升', 'Climb'), r => Math.round(r.up), whole(A.gain)], [tx('下降', 'Descent'), r => Math.round(r.down), whole(A.loss)]);
+  if (A.stops.length) cols.push([tx('停留', 'Stopped'), r => (r.stop ? fmtTime(r.stop) : ''), fmtTime(A.rest)]);
   const cls = c => (c[3] ? ` class="${c[3]}"` : '');
-  $('splitTable').innerHTML = `<thead><tr>${cols.map(c => `<th${cls(c)}>${c[0] || '<span class="hide">和平均比</span>'}</th>`).join('')}</tr></thead><tbody>${rows.map((r, i) => `<tr data-i="${i}">${cols.map(c => `<td${cls(c)}>${c[1](r, i)}</td>`).join('')}</tr>`).join('')}</tbody><tfoot><tr>${cols.map((c, i) => `<td${cls(c)}>${i ? c[2] ?? '' : '<small>全程</small>'}</td>`).join('')}</tr></tfoot>`;
+  $('splitTable').innerHTML = `<thead><tr>${cols.map(c => `<th${cls(c)}>${c[0] || `<span class="hide">${tx('和平均比', 'Against average')}</span>`}</th>`).join('')}</tr></thead><tbody>${rows.map((r, i) => `<tr data-i="${i}">${cols.map(c => `<td${cls(c)}>${c[1](r, i)}</td>`).join('')}</tr>`).join('')}</tbody><tfoot><tr>${cols.map((c, i) => `<td${cls(c)}>${i ? c[2] ?? '' : `<small>${tx('全程', 'Total')}</small>`}</td>`).join('')}</tr></tfoot>`;
   S.rows = rows;
-  $('best').textContent = A.best.length ? `這趟最快的 ${A.best.map(b => `${b.label} ${fmtTime(b.sec)}（從 ${fmtKm(b.from)} 公里起）`).join('、')}。` : '';
-  const reps = R?.reps;
-  $('repsBox').innerHTML = reps ? `<h2>每一趟</h2><div class="scroll"><table><thead><tr>${['趟', '距離', '時間', '配速', '心率', '恢復'].map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${reps.map(r => `<tr><td>${r.i}</td><td>${Math.round(r.dist / 5) * 5} m</td><td>${fmtTime(r.sec)}</td><td>${fmtPace(r.pace)}</td><td>${r.hr ? Math.round(r.hr) : '–'}</td><td>${r.restSec ? fmtTime(r.restSec) : ''}</td></tr>`).join('')}</tbody></table></div>` : '';
+  $('best').textContent = A.best.length ? tx(`這趟最快的 ${A.best.map(b => `${b.label} ${fmtTime(b.sec)}（從 ${fmtKm(b.from)} 公里起）`).join('、')}。`, `Fastest stretches: ${A.best.map(b => `${b.label} in ${fmtTime(b.sec)} (from ${fmtKm(b.from)} km)`).join(', ')}.`) : '';
+  const reps = R?.reps, head = tx(['趟', '距離', '時間', '配速', '心率', '恢復'], ['Rep', 'Distance', 'Time', 'Pace', 'HR', 'Rest']);
+  $('repsBox').innerHTML = reps ? `<h2>${tx('每一趟', 'Each rep')}</h2><div class="scroll"><table><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${reps.map(r => `<tr><td>${r.i}</td><td>${Math.round(r.dist / 5) * 5} m</td><td>${fmtTime(r.sec)}</td><td>${fmtPace(r.pace)}</td><td>${r.hr ? Math.round(r.hr) : '–'}</td><td>${r.restSec ? fmtTime(r.restSec) : ''}</td></tr>`).join('')}</tbody></table></div>` : '';
 }
 
 /* ---------- 紀錄 ---------- */
 function renderHistory() {
   $('history').hidden = !S.runs.length;
-  $('historyTable').innerHTML = `<thead><tr><th class="l">日期</th><th class="l">活動</th><th>距離</th><th>速度</th><th>心率</th><th><span class="hide">動作</span></th></tr></thead><tbody>${S.runs.map(r => `<tr${r.id === S.id ? ' class="now"' : ''}><td class="l">${new Date(r.start).toLocaleDateString('zh-TW')}</td><td class="l">${esc(r.name)}</td><td>${fmtKm(r.total, 2)}</td><td>${r.sport === 'run' ? fmtPace(r.numbers.pace) : `${fmtKph(r.numbers.pace)} km/h`}</td><td>${r.numbers.hr ? Math.round(r.numbers.hr) : '–'}</td><td><button type="button" data-open="${esc(r.id)}">打開</button><button type="button" data-del="${esc(r.id)}">刪除</button></td></tr>`).join('')}</tbody>`;
+  const day = r => new Date(r.start).toLocaleDateString(locale(), { year: 'numeric', month: tx('numeric', 'short'), day: 'numeric' });
+  $('historyTable').innerHTML = `<thead><tr><th class="l">${tx('活動', 'Activity')}</th><th>${tx('公里', 'km')}</th><th>${tx('速度', 'Speed')}</th><th class="wide">${tx('心率', 'HR')}</th><th><span class="hide">${tx('動作', 'Actions')}</span></th></tr></thead><tbody>${S.runs.map(r => `<tr${r.id === S.id ? ' class="now"' : ''}><td class="l"><b>${esc(r.name || tx('未命名活動', 'Untitled activity'))}</b><span>${day(r)}</span></td><td>${fmtKm(r.total, 2)}</td><td>${r.sport === 'run' ? fmtPace(r.numbers.pace) : `${fmtKph(r.numbers.pace)} km/h`}</td><td class="wide">${r.numbers.hr ? Math.round(r.numbers.hr) : '–'}</td><td><button type="button" data-open="${esc(r.id)}">${tx('打開', 'Open')}</button><button type="button" data-del="${esc(r.id)}">${tx('刪除', 'Delete')}</button></td></tr>`).join('')}</tbody>`;
 }
 function openRun(id) {
   const r = S.runs.find(v => v.id === id); if (!r?.text) return;
   try { show(parseGPX(r.text, r.name), r.sport, { text: r.text, purpose: r.purpose }); render(); } catch (e) { say(e.message); }
+}
+
+/* ---------- 下載的圖 ---------- */
+/* 樣式：both 軌跡＋數據、track 純軌跡、data 純數據。
+   背景：white 白底、black 黑底、light 透明給淺色的圖、dark 透明給深色的圖 */
+const STYLES = ['both', 'track', 'data'];
+const SKINS = { white: { ...ON_LIGHT, solid: true }, black: { ...ON_DARK, solid: true }, light: { ...ON_LIGHT, sub: ON_LIGHT.ink }, dark: { ...ON_DARK, sub: ON_DARK.ink } };
+const shot = { style: 'both', skin: 'white', blob: null, url: null, job: 0, ready: null };
+
+/* 軌跡在地面上的範圍和投影 */
+function routeFrame(A) {
+  let la0 = 90, la1 = -90, lo0 = 180, lo1 = -180;
+  for (const p of A.points) { la0 = Math.min(la0, p.lat); la1 = Math.max(la1, p.lat); lo0 = Math.min(lo0, p.lon); lo1 = Math.max(lo1, p.lon); }
+  const q = Math.cos(rad((la0 + la1) / 2));
+  return { w: Math.max((lo1 - lo0) * q, 1e-9), h: Math.max(la1 - la0, 1e-9), at: p => [(p.lon - lo0) * q, la1 - p.lat] };
+}
+/* 圖片上的軌跡：顏色在點和點之間漸變，放大看也沒有接縫 */
+function drawRoute(c, A, x, y, w, h, thick, skin = ON_LIGHT) {
+  const F = routeFrame(A), k = Math.min(w / F.w, h / F.h), ox = x + (w - F.w * k) / 2, oy = y + (h - F.h * k) / 2, P = A.points;
+  const at = p => { const [u, v] = F.at(p); return [ox + u * k, oy + v * k]; };
+  const steps = 40, lv = levels(A, steps), color = i => heatColor(lv[i] / steps, skin);
+  c.lineJoin = c.lineCap = 'round'; c.lineWidth = thick;
+  for (let i = 0, j; i < P.length - 1; i = j) {
+    j = i + 1; if (P[j].brk) continue;
+    c.beginPath(); c.moveTo(...at(P[i])); c.lineTo(...at(P[j]));
+    if (lv[i] === lv[j]) { while (j + 1 < P.length && !P[j + 1].brk && lv[j + 1] === lv[i]) c.lineTo(...at(P[++j])); c.strokeStyle = color(i); }
+    else { const g = c.createLinearGradient(...at(P[i]), ...at(P[j])); g.addColorStop(0, color(i)); g.addColorStop(1, color(j)); c.strokeStyle = g; }
+    c.stroke();
+  }
+  const dot = (p, inside, ring) => { c.beginPath(); c.arc(...at(p), thick * 1.25, 0, 7); c.fillStyle = inside; c.fill(); c.lineWidth = thick * 0.6; c.strokeStyle = ring; c.stroke(); };
+  dot(P[0], skin.paper, skin.ink); dot(P[P.length - 1], skin.ink, skin.paper);
+}
+function picture(style, skin) {
+  const { A } = S, cv = document.createElement('canvas'), c = cv.getContext('2d'), css = getComputedStyle(document.documentElement);
+  const text = css.getPropertyValue('--text'), head = css.getPropertyValue('--head'), W = 1080, m = 72, trim = skin.solid ? 0 : 48;       // 透明底少留一點邊
+  const size = (w, h) => { cv.width = Math.round(w); cv.height = Math.round(h); if (skin.solid) { c.fillStyle = skin.paper; c.fillRect(0, 0, cv.width, cv.height); } };
+  const put = (s, x, y, font, color = skin.ink) => { c.font = font; c.fillStyle = color; c.fillText(s, x, y); return c.measureText(s).width; };
+  if (style === 'track') {                            // 依軌跡的形狀裁切，長邊 1600
+    const F = routeFrame(A), thick = 20, pad = skin.solid ? 110 : 36, k = (1600 - 2 * pad) / Math.max(F.w, F.h), w = F.w * k, h = F.h * k;
+    size(w + 2 * pad, h + 2 * pad); drawRoute(c, A, pad, pad, w, h, thick, skin);
+    return cv;
+  }
+  const both = style === 'both', top = both ? 913 : m;                      // top：大數字的上緣
+  size(W - 2 * trim, top + 363 + m + 2 - 2 * trim); c.translate(-trim, -trim);
+  if (both) {
+    const font = `700 42px ${text}`; let name = A.name; c.font = font; while (c.measureText(name).width > W - 2 * m && name.length > 4) name = name.slice(0, -2) + '…';
+    put(name, m, m + 38, font);
+    if (A.start) put(new Date(A.start).toLocaleDateString(locale(), { year: 'numeric', month: 'long', day: 'numeric' }), m, m + 86, `26px ${text}`, skin.sub);
+    drawRoute(c, A, m + 10, 220, W - 2 * m - 20, 610, 13, skin);
+  }
+  const w = put(bigDist(), m - 6, top + 183, 'italic 800 262px Num');
+  put(tx('公里', 'km'), m + w + 14, top + 183, tx(`900 46px ${head}`, 'italic 800 76px Num'));
+  const f = figures().slice(0, 4), cw = (W - 2 * m + 24) / f.length;
+  f.forEach(([k, v, u], i) => {
+    const x = m + i * cw; c.fillStyle = i === 1 ? `rgb(${skin.red})` : skin.ink; c.fillRect(x, top + 237, cw - 24, 6);
+    const vw = put(v, x - 2, top + 315, 'italic 800 72px Num'); if (u) put(u, x + vw + 6, top + 315, '600 28px Num');
+    put(k, x, top + 355, `26px ${text}`, skin.sub);
+  });
+  return cv;
+}
+async function drawShot() {
+  const job = ++shot.job; $('stage').dataset.skin = shot.skin;
+  try { await Promise.all([document.fonts.load('italic 800 80px Num', '0123456789:.km'), document.fonts.load('600 30px Num', '/kmbph'), document.fonts.load('900 40px Head', '公里')]); } catch { /* 字型沒載到就用系統字 */ }
+  if (job !== shot.job) return;
+  const cv = picture(shot.style, SKINS[shot.skin]), blob = await new Promise(done => cv.toBlob(done, 'image/png'));
+  if (job !== shot.job) return;                          // 連點很快的時候，只留最後選的那張
+  if (shot.url) URL.revokeObjectURL(shot.url);
+  shot.blob = blob; shot.url = URL.createObjectURL(blob); $('shot').src = shot.url;
+  $('shot').alt = tx(`${S.A.name}，${bigDist()} 公里`, `${S.A.name}, ${bigDist()} km`);
+  $('shotSize').textContent = `${cv.width} × ${cv.height} px`;
+}
+function openSheet() {
+  const [style, skin] = (pref.get('shot') || '').split(' ');
+  if (STYLES.includes(style)) shot.style = style;
+  if (SKINS[skin]) shot.skin = skin;
+  document.querySelectorAll('[name=shotStyle]').forEach(i => { i.checked = i.value === shot.style; });
+  document.querySelectorAll('[name=shotSkin]').forEach(i => { i.checked = i.value === shot.skin; });
+  $('sheet').showModal(); shot.ready = drawShot();
 }
 
 /* ---------- 匯出 ---------- */
@@ -419,56 +555,31 @@ async function saveFile(filename, blob) {
   document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 const stamp = () => (S.A.start ? new Date(S.A.start).toLocaleDateString('sv') : 'route');
+const shotName = () => `${stamp()}-${tx({ both: '軌跡圖', track: '純軌跡', data: '純數據' }, { both: 'track-and-stats', track: 'track', data: 'stats' })[shot.style]}${SKINS[shot.skin].solid ? '' : tx('-透明', '-transparent')}.png`;
 
-function drawRoute(c, A, x, y, w, h, thick) {
-  const P = A.points, la = P.map(p => p.lat), lo = P.map(p => p.lon), min = a => a.reduce((s, v) => Math.min(s, v)), max = a => a.reduce((s, v) => Math.max(s, v));
-  const la0 = min(la), la1 = max(la), lo0 = min(lo), lo1 = max(lo), q = Math.cos(rad((la0 + la1) / 2));
-  const k = Math.min(w / ((lo1 - lo0) * q || 1e-9), h / ((la1 - la0) || 1e-9)), ox = x + (w - (lo1 - lo0) * q * k) / 2, oy = y + (h - (la1 - la0) * k) / 2;
-  const at = p => [ox + (p.lon - lo0) * q * k, oy + (la1 - p.lat) * k];
-  c.lineJoin = c.lineCap = 'round';
-  for (const s of routePieces(A)) { c.beginPath(); s.pts.forEach((p, i) => c[i ? 'lineTo' : 'moveTo'](...at(p))); c.strokeStyle = s.color; c.lineWidth = thick; c.stroke(); }
-  const dot = (p, fill) => { c.beginPath(); c.arc(...at(p), thick * 1.25, 0, 7); c.fillStyle = fill; c.fill(); c.lineWidth = thick * 0.6; c.strokeStyle = fill === '#fff' ? '#000' : '#fff'; c.stroke(); };
-  dot(P[0], '#fff'); dot(P[P.length - 1], '#000');
-}
-async function poster() {
-  const { A } = S, W = 1080, H = 1350, m = 72, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
-  try { await Promise.all([document.fonts.load('italic 800 80px Num', '0123456789:.'), document.fonts.load('600 30px Num', '/km'), document.fonts.load('900 40px Head', '公里')]); } catch { /* 字型沒載到就用系統字 */ }
-  const c = cv.getContext('2d'), css = getComputedStyle(document.documentElement), text = css.getPropertyValue('--text'), head = css.getPropertyValue('--head');
-  const put = (s, x, y, font, fill = '#000', align = 'left') => { c.font = font; c.fillStyle = fill; c.textAlign = align; c.fillText(s, x, y); return c.measureText(s).width; };
-  c.fillStyle = '#fff'; c.fillRect(0, 0, W, H);
-  let name = A.name; c.font = `900 44px ${head}`; while (c.measureText(name).width > W - 2 * m && name.length > 4) name = name.slice(0, -2) + '…';
-  put(name, m, m + 40, `900 44px ${head}`);
-  put(A.start ? new Date(A.start).toLocaleDateString('zh-TW', { year: 'numeric', month: 'long', day: 'numeric' }) : '', m, m + 88, `26px ${text}`, SUB);
-  drawRoute(c, A, m + 10, 220, W - 2 * m - 20, 610, 13);
-  const w = put((A.total / 1000).toFixed(A.total >= 99950 ? 1 : 2), m - 6, 1096, 'italic 800 262px Num');
-  put('公里', m + w + 14, 1096, `900 46px ${head}`);
-  const f = [];
-  if (A.timed) f.push(['移動時間', fmtTime(A.moving), ''], byKph() ? ['移動均速', fmtKph(A.pace(0, A.total)), 'km/h'] : ['平均配速', fmtPace(A.pace(0, A.total)), '/km']);
-  if (A.gain !== null) f.push(['爬升', String(Math.round(A.gain)), 'm']);
-  if (A.hr() && f.length < 4) f.push(['平均心率', String(Math.round(A.hr())), 'bpm']);
-  const cw = (W - 2 * m + 24) / f.length;
-  f.forEach(([k, v, u], i) => { const x = m + i * cw; c.fillStyle = i === 1 ? RED : '#000'; c.fillRect(x, 1150, cw - 24, 6); const vw = put(v, x - 2, 1228, 'italic 800 72px Num'); if (u) put(u, x + vw + 6, 1228, '600 28px Num'); put(k, x, 1268, `26px ${text}`, SUB); });
-  return new Promise(done => cv.toBlob(done, 'image/png'));
-}
 function csv() {
   const { A } = S, { rows, goal } = table(), r1 = v => (ok(v) ? Math.round(v * 10) / 10 : ''), q = v => `"${String(v).replace(/"/g, '""')}"`;
-  const head = ['起點(公里)', '終點(公里)', '移動時間', '配速(分:秒/公里)', '時速(公里)', '下次目標配速', '換算平路配速', '心率', isRide() ? '踏頻' : '步頻', '功率', '爬升(公尺)', '下降(公尺)', '停留(秒)'];
+  const head = tx(['起點(公里)', '終點(公里)', '移動時間', '配速(分:秒/公里)', '時速(公里)', '下次目標配速', '換算平路配速', '心率', cadence(), '功率', '爬升(公尺)', '下降(公尺)', '停留(秒)'],
+    ['Start (km)', 'End (km)', 'Moving time', 'Pace (min:s/km)', 'Speed (km/h)', 'Next target pace', 'Flat-adjusted pace', 'Heart rate', 'Cadence', 'Power (W)', 'Climb (m)', 'Descent (m)', 'Stopped (s)']);
   const body = rows.map((r, i) => [(r.a / 1000).toFixed(3), (r.b / 1000).toFixed(3), A.timed ? fmtTime(r.sec) : '', A.timed ? fmtPace(r.pace) : '', A.timed ? fmtKph(r.pace) : '', goal ? fmtPace(goal[i]) : '', A.hilly ? fmtPace(r.effort) : '', r1(r.hr), r1(r.cad), r1(r.pwr), r1(r.up), r1(r.down), Math.round(r.stop)]);
   const keep = head.map((_, c) => c < 2 || body.some(b => b[c] !== '' && b[c] !== 0));      // 整欄都空的就不輸出
   return new Blob(['\ufeff' + [head, ...body].map(b => b.filter((_, c) => keep[c]).map(q).join(',')).join('\r\n')], { type: 'text/csv' });
 }
 function plainText() {
-  const { A, R, plan } = S, { rows, goal } = table(), t = [];
-  t.push(A.name, `${$('when').textContent}　${fmtKm(A.total, 2)} 公里　${fmtTime(A.moving)}　${speedText(A.pace(0, A.total))} ${speedUnit()}${A.gain !== null ? `　爬升 ${Math.round(A.gain)} m` : ''}${A.hr() ? `　平均心率 ${Math.round(A.hr())}` : ''}`, '');
-  t.push(R.headline, R.lead.join(''), '', ...R.checks.map(c => `${c.label}：${c.value}（${c.note}）`), '', '下次');
-  R.tips.forEach(p => t.push(`・${p.title}。${p.why}${p.how}`));
-  if (plan) t.push(`目標平均 ${fmtPace(plan.avg)}：${plan.parts.map(p => `${p.label} ${fmtPace(p.pace)}`).join('、')}`);
-  t.push('', '分段', ...rows.map((r, i) => `${splitName(r, S.len || defaultLen())}　${speedText(r.pace)}${goal ? `（目標 ${fmtPace(goal[i])}）` : ''}${r.hr ? `　心率 ${Math.round(r.hr)}` : ''}`));
+  const { A, R, plan } = S, { rows, goal } = table(), t = [], sep = tx('　', ', '), hr = A.hr(), len = S.len || defaultLen();
+  t.push(A.name, [$('when').textContent, distText(A.total).replace(fmtKm(A.total), fmtKm(A.total, 2)), fmtTime(A.moving), `${speedText(A.pace(0, A.total))} ${speedUnit()}`, A.gain !== null ? tx(`爬升 ${Math.round(A.gain)} m`, `${Math.round(A.gain)} m climb`) : '', hr ? tx(`平均心率 ${Math.round(hr)}`, `average HR ${Math.round(hr)}`) : ''].filter(Boolean).join(sep), '');
+  t.push(R.headline, say2(R.lead), '', ...R.checks.map(c => tx(`${c.label}：${c.value}（${c.note}）`, `${c.label}: ${c.value} (${c.note})`)), '', tx('下次', 'Next time'));
+  R.tips.forEach(p => t.push(tx(`・${p.title}。${p.why}${p.how}`, `- ${p.title}. ${p.why} ${p.how}`)));
+  if (plan) t.push(tx(`目標平均 ${fmtPace(plan.avg)}：${plan.parts.map(p => `${p.label} ${fmtPace(p.pace)}`).join('、')}`, `Target average ${fmtPace(plan.avg)}: ${plan.parts.map(p => `${p.label.toLowerCase()} ${fmtPace(p.pace)}`).join(', ')}`));
+  t.push('', tx('分段', 'Splits'), ...rows.map((r, i) => [splitName(r, len), speedText(r.pace) + (goal ? tx(`（目標 ${fmtPace(goal[i])}）`, ` (target ${fmtPace(goal[i])})`) : ''), r.hr ? tx(`心率 ${Math.round(r.hr)}`, `HR ${Math.round(r.hr)}`) : ''].filter(Boolean).join(sep)));
   return t.join('\n');
 }
-function flash(btn, msg) { const old = btn.dataset.label ||= btn.textContent; btn.textContent = msg; clearTimeout(btn._t); btn._t = setTimeout(() => { btn.textContent = old; }, 1800); }
+/* 按鈕暫時換成一句話，再換回原本的字 */
+function flash(btn, msg) { btn.textContent = msg; clearTimeout(btn._t); btn._t = setTimeout(() => fill(fixed.find(f => f.el === btn && !f.attr)), 1800); }
 
 /* ---------- 事件 ---------- */
+$('lang').addEventListener('click', () => setLang(tx('en', 'zh')));
+addEventListener('hashchange', () => { const l = fromUrl(); if (l && l !== LANG) setLang(l); });
 const file = $('file');
 if (matchMedia('(pointer: coarse)').matches) file.removeAttribute('accept');     // 手機系統常不認得 .gpx，會把檔案變成不能選
 file.addEventListener('change', async () => { const list = [...file.files]; file.value = ''; if (list.length) await importFiles(list); });
@@ -479,6 +590,7 @@ addEventListener('dragleave', e => { if (hasFile(e) && --depth <= 0) { depth = 0
 addEventListener('drop', e => { if (!hasFile(e)) return; e.preventDefault(); depth = 0; $('drop').hidden = true; importFiles([...e.dataTransfer.files]); });
 
 const redo = async () => { compute(); await remember(); render(); };
+$('intent').addEventListener('submit', e => e.preventDefault());
 $('sport').addEventListener('change', e => { S.sport = e.target.value; S.purpose = 'auto'; S.target = S.len = null; redo(); });
 $('purposeBox').addEventListener('change', e => { S.purpose = e.target.value; S.target = null; redo(); });
 $('maxHr').addEventListener('change', e => { const v = +e.target.value; S.maxHr = v >= 120 && v <= 230 ? v : null; pref.set('maxHr', S.maxHr); S.target = null; redo(); });
@@ -498,25 +610,31 @@ $('historyTable').addEventListener('click', async e => {
   if (del) { await store.del(del); S.runs = S.runs.filter(r => r.id !== del); S.prev = findPrev(); renderCompare(); renderHistory(); }
 });
 $('clearAll').addEventListener('click', async e => {                 // 按兩次才刪
-  if (!e.target.dataset.sure) { e.target.dataset.sure = 1; flash(e.target, '再按一次確定刪除'); setTimeout(() => delete e.target.dataset.sure, 1800); return; }
+  if (!e.target.dataset.sure) { e.target.dataset.sure = 1; flash(e.target, tx('再按一次確定刪除', 'Press again to delete')); setTimeout(() => delete e.target.dataset.sure, 1800); return; }
   await store.clear(); S.runs = []; S.prev = null; renderCompare(); renderHistory();
 });
-$('savePng').addEventListener('click', async () => saveFile(`${stamp()}-軌跡圖.png`, await poster()));
-$('saveCsv').addEventListener('click', () => saveFile(`${stamp()}-配速.csv`, csv()));
+$('savePng').addEventListener('click', openSheet);
+const sheet = $('sheet');
+sheet.addEventListener('change', e => { if (e.target.name === 'shotStyle') shot.style = e.target.value; else shot.skin = e.target.value; pref.set('shot', `${shot.style} ${shot.skin}`); shot.ready = drawShot(); });
+sheet.addEventListener('click', e => { if (e.target === sheet) sheet.close(); });        // 點面板外面就關掉
+$('shotClose').addEventListener('click', () => sheet.close());
+$('shotSave').addEventListener('click', async () => { await shot.ready; saveFile(shotName(), shot.blob); });
+$('saveCsv').addEventListener('click', () => saveFile(`${stamp()}-${tx('配速', 'splits')}.csv`, csv()));
 $('copyText').addEventListener('click', async e => {
-  const text = plainText();
-  try { await navigator.clipboard.writeText(text); flash(e.target, '已複製'); }
-  catch { const t = document.createElement('textarea'); t.value = text; document.body.append(t); t.select(); const done = document.execCommand('copy'); t.remove(); flash(e.target, done ? '已複製' : '瀏覽器不允許複製'); }
+  const text = plainText(), yes = tx('已複製', 'Copied');
+  try { await navigator.clipboard.writeText(text); flash(e.target, yes); }
+  catch { const t = document.createElement('textarea'); t.value = text; document.body.append(t); t.select(); const done = document.execCommand('copy'); t.remove(); flash(e.target, done ? yes : tx('瀏覽器不允許複製', 'Copying was blocked')); }
 });
 let lastW = 0; new ResizeObserver(() => { const w = charts.clientWidth; if (w !== lastW && S.A) { lastW = w; drawCharts(); } }).observe(charts);
 
 /* ---------- 開始 ---------- */
 (async () => {
+  LANG = firstLang();
   S.maxHr = +pref.get('maxHr') || null;
-  initMap();
+  initMap(); applyLang();
   await Promise.race([store.open(), new Promise(r => setTimeout(r, 1500))]);
   await refreshHistory();
   if (S.runs.length) openRun(S.runs[0].id);
-  if (!S.A) { show(sampleActivity(), 'run', { sample: true }); render(); }
+  if (!S.A) { show(null, 'run', { sample: true }); render(); }
 })();
 }

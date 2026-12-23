@@ -4,6 +4,8 @@
 
 **線上看：** https://nibuchoo.github.io/gpx-gui/
 
+**English:** import a GPX file and get your track, splits, a written review and targets for next time. Everything runs in your browser and nothing is uploaded. Open it in English at https://nibuchoo.github.io/gpx-gui/#en
+
 ![畫面](preview.png)
 
 ## 開啟 GitHub Pages
@@ -15,11 +17,13 @@ Settings → Pages → Source 選 **Deploy from a branch** → Branch 選 **main
 ## 能做什麼
 
 - **匯入**：按鈕選檔或直接拖進網頁，一次可以放很多個。支援 `.gpx` 和 `.gpx.gz`，檔案裡有心率、步頻、功率的話會一起分析。
-- **軌跡圖**：依快慢上色，可換街道圖、臺灣電子地圖、空照圖，也可以下載成一張 1080 × 1350 的圖。
+- **軌跡圖**：依快慢上色，可換街道圖、臺灣電子地圖、空照圖。
+- **下載圖片**：樣式有「軌跡＋數據」「純軌跡」「純數據」，背景可選白底、黑底或透明。透明的有兩種配色，黑字配淺色的圖，白字配深色的圖，直接疊到照片上就能用。
 - **距離與配速**：每 500 公尺、1 公里或 5 公里一段，可下載 CSV。
 - **講評**：起步、前後半、配速起伏、心率漂移、步頻、上坡出力、停留，各自和參考範圍比。
 - **下次**：最多三件要改的事，加上每公里的目標配速。目標可以自己調，建議和表格會跟著變。
 - **和上次比**：匯入過的活動存在瀏覽器裡。下次匯入距離相近的活動，會列出差別，也會檢查上次說要改的有沒有做到。
+- **中文和英文**：右上角切換，講評也會跟著換。第一次打開會跟著瀏覽器的語言；網址加 `#en` 或 `#zh` 可以指定。
 - 跑步的分析最完整，會自動分辨間歇和跑走交替；騎車和健走登山用另外的規則。
 
 想先試試看，可以匯入 `sample.gpx`。
@@ -45,18 +49,25 @@ Settings → Pages → Source 選 **Deploy from a branch** → Branch 選 **main
 
 這是依固定規則產生的建議，不是醫療意見。
 
+## 流量與安全
+
+- 全部是靜態檔案，沒有自己的伺服器、資料庫、帳號或金鑰。第一次打開約下載 230 KB；GitHub Pages 每月有 100 GB 的[軟性流量上限](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)。
+- `index.html` 開頭的 Content-Security-Policy 只准載入本站的檔案，對外只能向兩個地圖網站要圖片，其他連線由瀏覽器擋下。要加別的底圖，記得把網址加進 `img-src`。
+- 檔案裡的名稱都當成純文字顯示，裡面就算藏了程式碼也不會執行。
+- GPX 的起點常常就是家門口，不要把自己的檔案放進公開的 repo。
+
 ## 檔案
 
 | 檔案 | 內容 |
 | --- | --- |
 | `index.html`、`style.css` | 頁面與樣式 |
-| `js/engine.js` | 讀 GPX、清理、算距離、配速、爬升、停留 |
+| `js/engine.js` | 讀 GPX、清理、算距離、配速、爬升、停留；語言用的 `tx('中文', 'English')` 也在這裡 |
 | `js/review.js` | 講評規則與下次的目標 |
-| `js/app.js` | 畫面、地圖、圖表、匯出、紀錄 |
+| `js/app.js` | 畫面、地圖、圖表、下載、紀錄 |
 | `js/sample.js`、`sample.gpx` | 範例活動 |
 | `vendor/`、`fonts/` | Leaflet 1.9.4、字型 |
 
-沒有打包步驟，改完重新整理就看得到。
+沒有打包步驟，改完重新整理就看得到。要改文字，中英文都寫在同一個 `tx()` 裡；網頁上固定的字，英文放在 `data-en`。
 
 ## 資料來源與授權
 

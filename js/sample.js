@@ -2,7 +2,7 @@
    速度、心率、步頻是程式產生的，不是真人的紀錄。
    DATA 每 5 個數字是一個點：緯度、經度（百萬分之一度）、高度（0.1 公尺）、心率、單腳步頻，都記成和前一點的差。 */
 const SAMPLE = {
-  name: '大佳—民權大橋 河濱 10K（範例）', type: 'running', start: Date.UTC(2026, 11, 12, 22, 8, 0), step: 4,
+  name: ['大佳—民權大橋 河濱 10K（範例）', 'Dajia Riverside 10K, Taipei (sample)'], type: 'running', start: Date.UTC(2026, 11, 12, 22, 8, 0), step: 4,
   data: [
     25073545,121541611,50,112,90,-47,102,0,4,-1,4,135,-1,4,-1,4,133,1,4,0,4,135,1,4,1,0,133,-2,2,-1,-4,134,1,3,0,2,132,1,3,1,-2,130,0,1,0,-4,128,1,3,1,
     -4,135,-1,2,-2,-4,131,0,1,1,-6,132,0,2,-1,-2,130,0,0,1,1,129,1,2,0,-44,107,1,2,-1,-3,135,2,1,0,-5,129,0,1,2,-1,123,0,0,-2,-6,136,0,1,2,24,100,1,1,-2,
@@ -95,5 +95,5 @@ function sampleActivity() {
     for (let k = 0; k < 5; k++) now[k] += SAMPLE.data[i + k];
     points.push({ lat: now[0] / 1e6, lon: now[1] / 1e6, ele: now[2] / 10, hr: now[3], cad: now[4], pwr: null, t: SAMPLE.start + i / 5 * SAMPLE.step * 1000, brk: i === 0 });
   }
-  return { name: SAMPLE.name, type: SAMPLE.type, points, timed: true, notes: [] };
+  return { name: tx(...SAMPLE.name), type: SAMPLE.type, points, timed: true, notes: [] };
 }
