@@ -78,6 +78,12 @@ html[lang=en] .dist small { font: italic 800 36px/1 var(--num); }
 #map .leaflet-bar a.leaflet-disabled { color: #aaa; background: #fff; }
 .leaflet-container .leaflet-control-attribution { margin: 0; padding: 2px 8px; background: rgba(255, 255, 255, .86); color: #333; font-size: 12px; }
 .pin { display: grid; place-items: center; background: #000; color: #fff; font: 700 13px/1 var(--text); white-space: nowrap; }
+/* 跑道圖：跑步機沒有路線，用跑道代替地圖 */
+.lane { position: absolute; inset: 0; }
+.lane canvas, .lane svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.lane p { position: absolute; transform: translate(-50%, -50%); color: var(--sub); font-size: 15px; line-height: 1.5; text-align: center; white-space: nowrap; }
+.lane p b { display: block; color: var(--ink); font-size: 18px; }
+.lane .pin { position: absolute; min-width: 24px; height: 24px; padding: 0 5px; transform: translate(-50%, -50%); }
 .pin.km { background: #fff; color: #000; outline: 1.5px solid #000; font: 600 14px/1 var(--num); }
 
 /* 講評 */
@@ -137,6 +143,7 @@ html[lang=en] .tips h3 { line-height: 1.12; }
 .phases { display: flex; gap: 6px; }
 .phases div { flex: 1 1 0; padding-top: 14px; border-top: 10px solid #fff; }
 .phases strong { display: block; font: italic 800 clamp(40px, 4vw, 58px)/1 var(--num); }
+.phases strong small { margin-left: 5px; font: 600 20px/1 var(--num); }
 .phases b, .phases span { display: block; line-height: 1.5; }
 .phases span { font-size: 15px; }
 
@@ -252,7 +259,8 @@ html[lang=en] .drop p { font-weight: 800; font-style: italic; }
   .step { gap: 8px; }
   .step output { font-size: clamp(56px, 18vw, 72px); }
   .step button { padding: 0 9px; font-size: 16px; }
-  .phases strong { font-size: 36px; } .phases span { font-size: 14px; }
+  .phases strong { font-size: 36px; } .phases strong small { margin-left: 3px; font-size: 14px; } .phases span { font-size: 14px; }
+  .lane p { font-size: 14px; } .lane p b { font-size: 16px; }
   td { padding: 0 4px; font-size: 18px; } th { padding: 0 4px 8px; font-size: 13px; }
   .splits .bar { min-width: 42px; width: 22%; }
 }

@@ -95,5 +95,5 @@ function sampleActivity() {
     for (let k = 0; k < 5; k++) now[k] += SAMPLE.data[i + k];
     points.push({ lat: now[0] / 1e6, lon: now[1] / 1e6, ele: now[2] / 10, hr: now[3], cad: now[4], pwr: null, t: SAMPLE.start + i / 5 * SAMPLE.step * 1000, brk: i === 0 });
   }
-  return { name: tx(...SAMPLE.name), type: SAMPLE.type, points, timed: true, notes: [] };
+  return { name: tx(...SAMPLE.name), type: SAMPLE.type, points, timed: true, gps: true, byDist: false, total: null, notes: [] };
 }

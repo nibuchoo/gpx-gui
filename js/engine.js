@@ -23,76 +23,7 @@ function meters(a, b) {
 }
 
 /* ================================================================
-   2. 讀 GPX
-   ================================================================ */
-class GpxError extends Error {}
-
-function parseGPX(text, fileName = '') {
-  const parse = s => new DOMParser().parseFromString(s, 'application/xml');
-  const broken = d => d.getElementsByTagName('parsererror').length > 0;
-  text = text.replace(/^[\uFEFF\s]+/, '');
-  let doc = parse(text);
-  if (broken(doc)) {
-    // 有些 App 匯出時漏了命名空間宣告：拿掉前綴再試一次
-    doc = parse(text.replace(/<(\/?)[\w.-]+:/g, '<$1').replace(/\s[\w.-]+:[\w.-]+\s*=\s*("[^"]*"|'[^']*')/g, ''));
-  }
-  const all = (tag, root = doc) => [...root.getElementsByTagNameNS('*', tag)];
-  if (broken(doc)) throw new GpxError(tx('檔案內容不完整，讀不出來。請從原本的 App 重新匯出一次 GPX。', 'This file is incomplete and can’t be read. Export the GPX again from the original app.'));
-  if (all('TrainingCenterDatabase').length) throw new GpxError(tx('這是 TCX 檔。請在匯出時改選 GPX 格式。', 'This is a TCX file. Choose GPX when you export.'));
-  if (!all('gpx').length) throw new GpxError(tx('這不是 GPX 檔。請選副檔名是 .gpx 的檔案。', 'This isn’t a GPX file. Pick a file that ends in .gpx.'));
-
-  const num = s => { const v = parseFloat(s); return Number.isFinite(v) ? v : null; };
-  const readPoint = el => {
-    const p = { lat: num(el.getAttribute('lat')), lon: num(el.getAttribute('lon')), ele: null, t: null, hr: null, cad: null, pwr: null };
-    for (const n of el.getElementsByTagName('*')) {
-      const k = n.localName.toLowerCase();
-      if (k === 'ele') p.ele = num(n.textContent);
-      else if (k === 'time') { const t = Date.parse(n.textContent.trim()); p.t = Number.isFinite(t) ? t : null; }
-      else if (k === 'hr' || k === 'heartrate') { const v = num(n.textContent); p.hr = v >= 30 && v <= 240 ? v : null; }
-      else if (k === 'cad' || k === 'cadence' || k === 'runcadence') { const v = num(n.textContent); p.cad = v >= 0 && v < 260 ? v : null; }
-      else if (k === 'power' || k === 'watts' || k === 'powerinwatts') { const v = num(n.textContent); p.pwr = v >= 0 && v < 2500 ? v : null; }
-    }
-    return p;
-  };
-  const usable = p => p.lat !== null && p.lon !== null && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180 && (p.lat || p.lon);
-  const collect = (group, pt) => all(group).map(g => all(pt, g).map(readPoint).filter(usable)).filter(s => s.length > 1);
-
-  const notes = [];
-  let segs = collect('trkseg', 'trkpt');
-  if (!segs.length) segs = collect('rte', 'rtept');
-  if (!segs.length) throw new GpxError(tx('這個 GPX 裡沒有軌跡，可能只有地點標記。請匯出「活動」而不是「地點」。', 'This GPX has no track, probably just place markers. Export the activity instead of the places.'));
-
-  const timed = sum(segs.map(s => s.filter(p => p.t !== null).length)) > 0.9 * sum(segs.map(s => s.length));
-  if (timed) {
-    segs = segs.map(s => s.filter(p => p.t !== null)).filter(s => s.length > 1).sort((a, b) => a[0].t - b[0].t);
-    // 一個檔裡有好幾次活動（中間隔超過 4 小時）：只分析最長的那次
-    const groups = [];
-    for (const s of segs) {
-      const g = groups[groups.length - 1];
-      if (g && s[0].t - g[g.length - 1].at(-1).t < 4 * 3600e3) g.push(s); else groups.push([s]);
-    }
-    if (groups.length > 1) {
-      const len = g => sum(g.map(s => { let d = 0; for (let i = 1; i < s.length; i++) d += meters(s[i - 1], s[i]); return d; }));
-      groups.sort((a, b) => len(b) - len(a));
-      notes.push(() => tx(`這個檔裡有 ${groups.length} 次活動，這裡分析的是最長的一次。`, `This file holds ${groups.length} activities. Only the longest one is analyzed here.`));
-      segs = groups[0];
-    }
-  }
-  const points = [];
-  for (const s of segs) s.forEach((p, i) => { p.brk = i === 0; points.push(p); });
-  const realTime = timed && new Set(points.map(p => p.t)).size > points.length * 0.5;   // 有些檔案每點都是同一個時間
-
-  const child = (el, tag) => el && [...el.children].find(c => c.localName === tag)?.textContent.trim();
-  const trk = all('trk')[0] || all('rte')[0];
-  return {
-    name: child(trk, 'name') || child(all('metadata')[0], 'name') || fileName.replace(/\.gpx(\.gz)?$/i, ''),
-    type: child(trk, 'type') || '',
-    points, timed: realTime, notes,
-  };
-}
-
-/* ================================================================
-   3. 把軌跡點變成可以分析的資料
+   3. 把記錄點變成可以分析的資料
    ================================================================ */
 const SPORTS = {
   run:  { vmax: 9,  still: 0.6, win: 5,  minStop: 6,  split: 1000, smooth: 55 },
@@ -109,7 +40,7 @@ function guessSport(raw) {
   const v = [];
   for (let i = 1; i < raw.points.length; i++) {
     const a = raw.points[i - 1], b = raw.points[i], dt = (b.t - a.t) / 1000;
-    if (!b.brk && dt > 0 && dt < 60) { const s = meters(a, b) / dt; if (s > 0.4 && s < 25) v.push([s, dt]); }
+    if (!b.brk && dt > 0 && dt < 60) { const s = (raw.byDist ? b.dist - a.dist : meters(a, b)) / dt; if (s > 0.4 && s < 25) v.push([s, dt]); }
   }
   const avg = sum(v.map(x => x[0] * x[1])) / (sum(v.map(x => x[1])) || 1);
   return avg < 1.95 ? 'hike' : avg < 5.2 ? 'run' : 'ride';
@@ -155,8 +86,12 @@ function climbLine(E, h) {
   return { up, down };
 }
 
-function buildActivity(raw, sport) {
-  const S = SPORTS[sport], notes = raw.notes.map(f => f()), P = [];
+/* 沒有名字的活動，用運動種類當名稱 */
+const plainName = (sport, indoor) => tx(...{ run: indoor ? ['跑步機', 'Treadmill run'] : ['跑步', 'Run'], ride: indoor ? ['室內騎車', 'Indoor ride'] : ['騎車', 'Ride'], hike: indoor ? ['跑步機健走', 'Treadmill walk'] : ['健走', 'Walk'] }[sport]);
+
+/* far：自己填的總距離（公尺）。手錶在室內用估的，可以照跑步機顯示的數字修正 */
+function buildActivity(raw, sport, far = null) {
+  const S = SPORTS[sport], notes = raw.notes.map(f => f(far)).filter(Boolean), P = [], { gps, byDist } = raw, leg = byDist ? (a, b) => b.dist - a.dist : meters;
 
   // --- 去掉重複時間與瞬間飄走的點 ---
   // 速度快得不合理，而且接下來幾個點又回到附近：是 GPS 飄走，丟掉。回不來就是真的移動了，保留。
@@ -166,17 +101,17 @@ function buildActivity(raw, sport) {
     const p = { ...src[i] }, q = P[P.length - 1];
     if (q && raw.timed) {
       if (p.t <= q.t) continue;
-      if (!p.brk && gone(q, p) > S.vmax) {
+      if (gps && !p.brk && gone(q, p) > S.vmax) {
         let k = 1;
         while (k <= 6 && i + k < src.length && !(src[i + k].t > q.t && gone(q, src[i + k]) <= S.vmax)) k++;
         if (k <= 6 && i + k < src.length) { dropped += k; i += k - 1; continue; }
-        p.brk = gone(q, p) > S.vmax * 3;     // 瞬間移動：中間的跳躍不算距離
+        p.brk = !byDist && gone(q, p) > S.vmax * 3;     // 瞬間移動：中間的跳躍不算距離
       }
     }
     P.push(p);
   }
-  if (P.length < 10) throw new GpxError(tx('軌跡點太少，畫不出有意義的分析。', 'Too few track points for a useful analysis.'));
-  if (dropped > P.length * 0.02) notes.push(tx(`有 ${dropped} 個 GPS 點明顯飄走，已經略過；這些路段的配速準確度會差一點。`, `${dropped} GPS points had clearly drifted and were skipped, so pace is less exact on those stretches.`));
+  if (P.length < 10) throw new FileError(tx('記錄點太少，畫不出有意義的分析。', 'Too few data points for a useful analysis.'));
+  if (!byDist && dropped > P.length * 0.02) notes.push(tx(`有 ${dropped} 個 GPS 點明顯飄走，已經略過；這些路段的配速準確度會差一點。`, `${dropped} GPS points had clearly drifted and were skipped, so pace is less exact on those stretches.`));
 
   // GPS 抖動大的檔案，逐點相加會把距離灌水，所以先平滑位置再算；乾淨的檔案不動，數字才會和手錶一致
   const steady = s => P.map((p, i) => {
@@ -187,19 +122,21 @@ function buildActivity(raw, sport) {
     }
     return { lat: la / w, lon: lo / w };
   });
-  const lengthOf = Z => Z.reduce((d, z, i) => d + (i && !P[i].brk ? meters(Z[i - 1], z) : 0), 0);
+  const lineLength = Z => Z.reduce((d, z, i) => d + (i && !P[i].brk ? meters(Z[i - 1], z) : 0), 0);
   let Z = P;
-  if (raw.timed && lengthOf(P) > lengthOf(steady(1)) * 1.012) { Z = steady(sport === 'hike' ? 2 : 1.5); notes.push(tx('這份檔案的 GPS 抖動偏大，距離平滑過再算，可能比手錶顯示的短一點。', 'GPS in this file is jittery, so the track was smoothed before measuring. Distance may be slightly shorter than on your watch.')); }
+  if (raw.timed && !byDist && lineLength(P) > lineLength(steady(1)) * 1.012) { Z = steady(sport === 'hike' ? 2 : 1.5); notes.push(tx('這份檔案的 GPS 抖動偏大，距離平滑過再算，可能比手錶顯示的短一點。', 'GPS in this file is jittery, so the track was smoothed before measuring. Distance may be slightly shorter than on your watch.')); }
 
+  // 用手錶記的距離時，總長要和手錶（或自己填的）一樣
+  const want = far || raw.total, k0 = byDist ? want / (P[P.length - 1].dist - P[0].dist || 1) : 1;
   const n = P.length, step = new Array(n).fill(0), dt = new Array(n).fill(0), move = new Array(n).fill(true);
   for (let i = 1; i < n; i++) {
-    step[i] = P[i].brk ? 0 : meters(Z[i - 1], Z[i]);
+    step[i] = byDist ? leg(P[i - 1], P[i]) * k0 : P[i].brk ? 0 : meters(Z[i - 1], Z[i]);
     dt[i] = raw.timed ? (P[i].t - P[i - 1].t) / 1000 : 0;
   }
 
-  // --- 判斷停留：看前後幾秒的直線位移，不受 GPS 原地抖動影響 ---
+  // --- 判斷停留：看前後幾秒前進了多少，不受 GPS 原地抖動影響 ---
   if (raw.timed) {
-    const long = i => P[i].brk || dt[i] > S.win * 2;
+    const long = i => P[i].brk || dt[i] > S.win * 2, min = S.still * (byDist ? 0.5 : 1);      // 手錶記的距離站著不會亂跳，門檻可以低一點，慢慢走才不會被當成停
     const still = new Array(n).fill(false);
     let from = 0;
     for (let i = 1; i <= n; i++) {
@@ -208,11 +145,11 @@ function buildActivity(raw, sport) {
       for (let k = from; k < i; k++) {
         while (P[k].t - P[a].t > S.win * 1000) a++;
         while (b < i - 1 && P[b].t - P[k].t < S.win * 1000) b++;
-        still[k] = b > a && meters(P[a], P[b]) / ((P[b].t - P[a].t) / 1000) < S.still;
+        still[k] = b > a && leg(P[a], P[b]) / ((P[b].t - P[a].t) / 1000) < min;
       }
       from = i;
     }
-    for (let i = 1; i < n; i++) move[i] = P[i].brk ? false : long(i) ? step[i] / dt[i] >= S.still : !(still[i - 1] && still[i]);
+    for (let i = 1; i < n; i++) move[i] = P[i].brk ? false : long(i) ? step[i] / dt[i] >= min : !(still[i - 1] && still[i]);
     const runs = (want, keep) => {          // 把太短的「停」或「動」併回前後
       for (let i = 1; i < n;) {
         let j = i, t = 0, d = 0, hard = false;
@@ -242,7 +179,7 @@ function buildActivity(raw, sport) {
   const cadX = sport !== 'ride' && cads.length && quantile(cads, 0.5) < 120 ? 2 : 1;   // 多數手錶記單腳步頻
   for (let i = 1; i < n; i++) {
     const m = move[i], t = dt[i];
-    D[i] = D[i - 1] + (m ? step[i] : 0); T[i] = T[i - 1] + t; M[i] = M[i - 1] + (m ? t : 0);
+    D[i] = D[i - 1] + (m || byDist ? step[i] : 0); T[i] = T[i - 1] + t; M[i] = M[i - 1] + (m ? t : 0);
     const add = (I, W, v, good) => { I[i] = I[i - 1] + (good ? v * t : 0); W[i] = W[i - 1] + (good ? t : 0); };
     const p = P[i];
     add(HI, HT, p.hr, m && p.hr !== null && t < 60);
@@ -250,7 +187,9 @@ function buildActivity(raw, sport) {
     add(WI, WT, p.pwr, m && p.pwr !== null && t < 60);
   }
   const total = D[n - 1];
-  if (total < 200) throw new GpxError(tx('這段軌跡不到 200 公尺，沒辦法分析配速。', 'This track is under 200 m, too short to analyze.'));
+  if (total < 200) throw new FileError(tx('這次活動不到 200 公尺，沒辦法分析配速。', 'This activity is under 200 m, too short to analyze.'));
+
+  if (total > 3e6 || (raw.timed && (M[n - 1] < 20 || total / M[n - 1] > 45))) throw new FileError(tx('這份紀錄的時間和距離對不起來，沒辦法分析。請重新匯出一次。', 'The times and distances in this file don’t match up, so it can’t be analyzed. Export it again.'));
 
   // --- 任意距離位置的內插 ---
   const locate = d => { let a = 0, b = n - 1; while (a < b) { const m = (a + b + 1) >> 1; if (D[m] <= d) a = m; else b = m - 1; } return Math.min(a, n - 2); };
@@ -259,9 +198,9 @@ function buildActivity(raw, sport) {
   const avg = (I, W, a, b, need = 0.5) => { const w = span(W, a, b), m = span(M, a, b); return m > 0 && w >= m * need ? span(I, a, b) / w : null; };
 
   // --- 等距網格：畫圖、算坡度用 ---
-  const N = Math.max(3, Math.round(total / clamp(total / 2000, 5, 100)) + 1), g = total / (N - 1);
+  const N = Math.max(3, Math.round(total / clamp(total / 2000, 5, Math.max(100, total / 6000))) + 1), g = total / (N - 1);
   const x = Array.from({ length: N }, (_, k) => k * g);
-  const pos = x.map(d => { const i = locate(d), w = D[i + 1] - D[i], f = w > 0 ? clamp((d - D[i]) / w, 0, 1) : 0; return [P[i].lat + (P[i + 1].lat - P[i].lat) * f, P[i].lon + (P[i + 1].lon - P[i].lon) * f]; });
+  const pos = gps && x.map(d => { const i = locate(d), w = D[i + 1] - D[i], f = w > 0 ? clamp((d - D[i]) / w, 0, 1) : 0; return [P[i].lat + (P[i + 1].lat - P[i].lat) * f, P[i].lon + (P[i + 1].lon - P[i].lon) * f]; });
 
   let E = null, up = null, down = null, grade = null;
   const withEle = P.filter(p => p.ele !== null);
@@ -276,6 +215,7 @@ function buildActivity(raw, sport) {
     const r = Math.max(1, Math.round(40 / g));
     grade = E.map((_, i) => { const a = Math.max(0, i - r), b = Math.min(N - 1, i + r); return (E[b] - E[a]) / (x[b] - x[a] || 1); });
   }
+  if (!gps && up && up[N - 1] < total * 0.01) E = up = down = grade = null;            // 室內的高度多半是氣壓飄移；有設坡度才留著
   const gain = up ? up[N - 1] : null, loss = down ? down[N - 1] : null;
   const onGrid = (arr, d) => { const k = clamp(d / g, 0, N - 1), i = Math.min(Math.floor(k), N - 2); return arr[i] + (arr[i + 1] - arr[i]) * clamp((d - x[i]) / (x[i + 1] - x[i] || 1), 0, 1); };
 
@@ -284,7 +224,8 @@ function buildActivity(raw, sport) {
   // 如果怎麼換算都沒有比較平均，代表高度是雜訊（或上坡也照樣衝），就不換算。
   const full = new Float64Array(N), Q = new Float64Array(N); let fit = 0;
   for (let k = 1; k < N; k++) full[k] = full[k - 1] + (x[k] - x[k - 1]) * (grade ? gradeFactor((grade[k] + grade[k - 1]) / 2) : 1);
-  if (sport === 'run' && raw.timed && gain / total > 0.008 && total > 1500) {
+  if (!gps && sport === 'run' && gain) notes.push(tx('講評看的是跑步機的速度，沒有換算坡度。', 'The review compares belt speed, with no adjustment for incline.'));
+  else if (sport === 'run' && raw.timed && gain / total > 0.008 && total > 1500) {
     const cut = Array.from({ length: Math.floor(total / 250) }, (_, i) => { const a = i * 250; return [span(M, a, a + 250), onGrid(full, a + 250) - onGrid(full, a)]; });
     const vary = f => { const p = cut.map(([t, q]) => t / (250 + f * (q - 250))); return sd(p) / mean(p); };
     const tries = [1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0].map(f => [f, vary(f)]), low = Math.min(...tries.map(v => v[1]));
@@ -295,7 +236,7 @@ function buildActivity(raw, sport) {
   for (let k = 1; k < N; k++) Q[k] = x[k] + fit * (full[k] - x[k]);
 
   const A = {
-    name: raw.name || tx('未命名活動', 'Untitled activity'), sport, timed: raw.timed, notes, points: P, move,
+    name: raw.name || plainName(sport, !gps), indoor: !gps, sport, timed: raw.timed, notes, points: P, move,
     start: raw.timed ? P[0].t : null, total, moving: M[n - 1], elapsed: T[n - 1], gain, loss, hilly,
     D, x, g, pos, E, grade,
     pace: (a, b) => span(M, a, b) / ((b - a) / 1000),                                   // 秒／公里
@@ -321,10 +262,16 @@ function buildActivity(raw, sport) {
   A.stops = [];
   for (let i = 1; i < n; i++) if (!move[i]) {
     const s = A.stops[A.stops.length - 1];
-    if (s && D[i] - s.at < 30) s.sec += dt[i]; else A.stops.push({ at: D[i], sec: dt[i], lat: P[i].lat, lon: P[i].lon });
+    if (s && D[i] - s.at < 30) s.sec += dt[i]; else A.stops.push({ at: D[i], sec: dt[i] });
   }
-  A.stops = A.stops.filter(s => s.sec >= S.minStop);
-  A.rest = A.elapsed - A.moving;
+  // 按下手錶後還沒開始動、跑完還沒按停的時間，不算中途停留（健走例外：頭尾的休息也是行程的一部分）
+  const edge = s => s.at < 2 || s.at > total - 2;
+  A.idle = sport === 'hike' ? 0 : sum(A.stops.filter(edge).map(s => s.sec));
+  A.stops = A.stops.filter(s => s.sec >= S.minStop && (sport === 'hike' || !edge(s)));
+  A.rest = Math.max(0, A.elapsed - A.moving - A.idle); A.restPct = A.rest / (A.elapsed - A.idle || 1) * 100;
+  if (far) notes.push(tx(`距離照你填的 ${(far / 1000).toFixed(2)} 公里換算，手錶記的是 ${(raw.total / 1000).toFixed(2)} 公里。`, `Scaled to the ${(far / 1000).toFixed(2)} km you entered. The watch recorded ${(raw.total / 1000).toFixed(2)} km.`));
+  if (!gps && sport !== 'ride') notes.push(tx('室內沒有 GPS，速度是手錶估的，短時間的起伏參考就好。', 'There’s no GPS indoors, so speed is the watch’s estimate. Don’t read much into short ups and downs.'));
+  if (A.idle >= 20) notes.push(tx(`開始前或結束後站著沒動的 ${fmtDur(A.idle)}，沒有算進配速。`, `${fmtDur(A.idle)} of standing still before the start or after the finish isn’t counted in the pace.`));
 
   // 最快的一段（含停留時間，和手錶、Strava 的算法一致）
   A.best = [];

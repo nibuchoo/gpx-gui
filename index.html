@@ -6,17 +6,17 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org https://wmts.nlsc.gov.tw; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>GPX 運動講評</title>
-<meta name="claude:search" content="Running tool in Traditional Chinese and English: import a GPX file and get the route map colored by pace, per-kilometre splits, a written review of how the run went, and target splits for next time. Downloads the track, the stats or both as a PNG, with an optional transparent background. Everything is analyzed in the browser. Black, white and red sports layout with very large italic numbers; opens with a sample 10K run. Also handles rides and hikes. Similar to Strava or Garmin Connect activity pages.">
-<meta name="description" content="匯入 GPX，看軌跡圖、每公里配速、這次的表現講評，和下次可以進步的地方。檔案只在瀏覽器裡分析，不會上傳。Import a GPX file for a track map, splits, a review and what to improve next time.">
+<meta name="claude:search" content="Running tool in Traditional Chinese and English: import a GPX, TCX or FIT file, including treadmill runs without GPS, and get the route map colored by pace, per-kilometre splits, a written review of how the run went, and target splits for next time. Downloads the track, the stats or both as a PNG, with an optional transparent background. Everything is analyzed in the browser. Black, white and red sports layout with very large italic numbers; opens with a sample 10K run. Also handles rides and hikes. Similar to Strava or Garmin Connect activity pages.">
+<meta name="description" content="匯入 GPX、TCX 或 FIT，看軌跡圖、每公里配速、這次的表現講評，和下次可以進步的地方。跑步機也可以。檔案只在瀏覽器裡分析，不會上傳。Import a GPX, TCX or FIT file for a track map, splits, a review and what to improve next time. Treadmill runs work too.">
 <meta property="og:title" content="GPX 運動講評">
-<meta property="og:description" content="匯入 GPX，看軌跡圖、每公里配速，和下次可以進步的地方。中文 / English">
+<meta property="og:description" content="匯入 GPX、TCX 或 FIT，看軌跡圖、每公里配速，和下次可以進步的地方。中文 / English">
 <meta property="og:image" content="https://nibuchoo.github.io/gpx-gui/preview.png">
 <meta property="og:type" content="website">
 <meta name="theme-color" content="#ffffff">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23db0029'/%3E%3Cpath d='M6 23 13 11l6 8 7-12' fill='none' stroke='%23fff' stroke-width='4'/%3E%3C/svg%3E">
 <!-- 改過 css 或 js 就把下面和最底下的 ?v= 數字加一，訪客才不會拿到瀏覽器留著的舊檔 -->
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <!-- 固定的文字：中文直接寫，英文放 data-en；aria-label 和 placeholder 的英文放 data-en-label、data-en-hint -->
@@ -24,8 +24,8 @@
 <header class="top">
   <h1 data-en="GPX Workout Review">GPX 運動講評</h1>
   <button type="button" id="lang" class="lang" lang="en" data-en="中文" aria-label="Switch to English" data-en-label="切換成中文">EN</button>
-  <input type="file" id="file" class="hide" multiple accept=".gpx,.gz">
-  <label for="file" class="btn" data-en="Import GPX">匯入 GPX</label>
+  <input type="file" id="file" class="hide" multiple accept=".gpx,.tcx,.fit,.gz,.zip">
+  <label for="file" class="btn" data-en="Import file">匯入檔案</label>
 </header>
 <p id="note" class="strip" hidden></p>
 <p id="alert" class="strip bad" role="alert" hidden></p>
@@ -43,6 +43,7 @@
     </div>
     <div class="mapbox">
       <div id="map" aria-label="軌跡圖" data-en-label="Track map"></div>
+      <div id="lane" class="lane" role="img" aria-label="跑道圖，顏色代表快慢" data-en-label="Track figure colored by speed" hidden></div>
       <div class="maptools">
         <label class="hide" for="base" data-en="Background map">底圖</label>
         <select id="base"></select>
@@ -61,6 +62,7 @@
           <label><input type="radio" name="purpose" value="race"><span data-en="Hard">拚速度</span></label><label><input type="radio" name="purpose" value="easy"><span data-en="Easy">輕鬆跑</span></label><label><input type="radio" name="purpose" value="interval"><span data-en="Intervals">間歇</span></label>
         </fieldset>
         <label class="maxhr" for="maxHr"><span data-en="Max heart rate">最大心率</span><input id="maxHr" type="number" inputmode="numeric" min="120" max="230" placeholder="例如 185" data-en-hint="e.g. 185"></label>
+        <label class="maxhr" for="fix"><span data-en="Distance on the treadmill (km)">跑步機顯示的距離（公里）</span><input id="fix" type="number" inputmode="decimal" min="0.2" step="any" placeholder="例如 5.2" data-en-hint="e.g. 5.2"></label>
       </form>
       <p id="notes" class="fine"></p>
     </div>
@@ -132,22 +134,27 @@
 
 <footer class="foot">
   <details>
-    <summary data-en="How to get a GPX file">怎麼拿到 GPX</summary>
+    <summary data-en="How to get your file">怎麼拿到檔案</summary>
     <div lang="zh-Hant">
-      <p><b>Strava</b>：用電腦開網站版的活動頁，點「⋯」選單，選「匯出 GPX」。要用自己的活動，別人的活動匯出後不含時間。</p>
-      <p><b>Garmin Connect</b>：用電腦開網站版的活動頁，點右上角的選單（齒輪或「⋯」），選「匯出 GPX」。</p>
-      <p><b>其他手錶</b>：在 App 的活動頁找「分享」或「匯出」，格式選 GPX。看配速需要時間資料，匯出「路線」不行，要匯出「活動」。</p>
+      <p>GPX、TCX、FIT 都可以。<b>跑步機沒有 GPS，要選 TCX 或 FIT。</b></p>
+      <p><b>Zepp（Amazfit）</b>：在 App 打開那次運動，從選單匯出。跑步機的活動會有 TCX 和 FIT 可以選，兩種看到的結果一樣。</p>
+      <p><b>Garmin Connect</b>：用電腦開網站版的活動頁，點右上角的選單（齒輪或「⋯」），選「匯出原始檔案」。下載的 ZIP 不用解開，直接匯入。</p>
+      <p><b>Strava</b>：用電腦開網站版的活動頁，點「⋯」選單，選「匯出原始檔」。要用自己的活動，別人的活動匯出後不含時間。</p>
+      <p><b>其他手錶</b>：在 App 的活動頁找「分享」或「匯出」。要匯出「活動」，匯出「路線」會沒有時間，看不到配速。</p>
     </div>
     <div lang="en">
-      <p><b>Strava</b>: on the website, open the activity, click the “⋯” menu and choose “Export GPX”. Use your own activity, because exports of other people’s activities have no timestamps.</p>
-      <p><b>Garmin Connect</b>: on the website, open the activity, click the menu at the top right (a gear or “⋯”) and choose “Export to GPX”.</p>
-      <p><b>Other watches</b>: look for “Share” or “Export” on the activity page of the app and pick GPX. Pace needs timestamps, so export the activity, not the route.</p>
+      <p>GPX, TCX and FIT all work. <b>Treadmill runs have no GPS, so pick TCX or FIT.</b></p>
+      <p><b>Zepp (Amazfit)</b>: open the workout in the app and export it from the menu. Treadmill runs offer TCX and FIT, and both give the same result here.</p>
+      <p><b>Garmin Connect</b>: on the website, open the activity, click the menu at the top right (a gear or “⋯”) and choose “Export Original”. Import the ZIP as it is, with no need to unzip it.</p>
+      <p><b>Strava</b>: on the website, open the activity, click the “⋯” menu and choose “Export Original”. Use your own activity, because exports of other people’s activities have no timestamps.</p>
+      <p><b>Other watches</b>: look for “Share” or “Export” on the activity page of the app. Export the activity, not the route, because a route has no timestamps and so no pace.</p>
     </div>
   </details>
   <details>
     <summary data-en="How the review works">講評怎麼算出來的</summary>
     <div lang="zh-Hant">
       <p><b>停留</b>：看前後幾秒的直線位移，不動就不算進配速。瞬間飄走的 GPS 點會先略過。</p>
+      <p><b>跑步機</b>：距離和速度是手錶用擺手和步頻估的。檔案有寫總距離就照總距離換算；和跑步機顯示的不一樣，可以自己填。皮帶剛啟動、暖身走和收操走的部分，不拿來評配速。</p>
       <p><b>坡度換算</b>：用 <a href="https://doi.org/10.1152/japplphysiol.01177.2001">Minetti 等人 2002 年</a>量測的跑步耗能公式，把上下坡換算成平路配速。下坡只採計一半的省力效果，也會依你實際上坡慢多少調整。</p>
       <p><b>心率漂移</b>：前後半「速度除以心率」的差距。<a href="https://www.trainingpeaks.com/blog/aerobic-endurance-and-decoupling/">Joe Friel</a> 建議穩定的有氧訓練控制在 5% 以內。開頭 5 分鐘心率還在爬升，不列入。</p>
       <p><b>步頻</b>：<a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC3022995/">Heiderscheit 等人 2011 年</a>的實驗發現，同樣速度下步頻提高 5%，膝蓋吸收的能量就會減少。</p>
@@ -155,6 +162,7 @@
     </div>
     <div lang="en">
       <p><b>Stops</b>: found from how far you actually moved over a few seconds. Time spent standing still isn’t counted in your pace. GPS points that jump away are skipped first.</p>
+      <p><b>Treadmill</b>: distance and speed are the watch’s estimates, based on arm swing and cadence. If the file states a total distance, paces are scaled to it, and you can enter the treadmill’s own number if it differs. The belt starting up and any walking to warm up or cool down aren’t used to judge your pacing.</p>
       <p><b>Hill adjustment</b>: turns climbs and descents into flat pace, using the energy cost of running measured by <a href="https://doi.org/10.1152/japplphysiol.01177.2001">Minetti et al. in 2002</a>. Descents get only half the theoretical benefit, and the adjustment is scaled to how much you really slowed uphill.</p>
       <p><b>HR drift</b>: how much speed divided by heart rate changes from the first half to the second. <a href="https://www.trainingpeaks.com/blog/aerobic-endurance-and-decoupling/">Joe Friel</a> suggests staying within 5% on steady aerobic runs. The first 5 minutes are left out because heart rate is still rising.</p>
       <p><b>Cadence</b>: in an experiment by <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC3022995/">Heiderscheit et al. in 2011</a>, taking 5% more steps at the same speed reduced the energy absorbed at the knee.</p>
@@ -164,25 +172,26 @@
   <details>
     <summary data-en="Privacy and sources">隱私和資料來源</summary>
     <div lang="zh-Hant">
-      <p>GPX 只在你的瀏覽器裡讀取和計算，沒有伺服器。頁面也設了限制，只能向下面兩個地圖網站要圖片，其他連線瀏覽器會擋下來。顯示底圖時，瀏覽器會向它們要圖磚，對方看得到你在看哪一帶；不想要的話，底圖選「只看軌跡」。</p>
+      <p>檔案只在你的瀏覽器裡讀取和計算，沒有伺服器。頁面也設了限制，只能向下面兩個地圖網站要圖片，其他連線瀏覽器會擋下來。顯示底圖時，瀏覽器會向它們要圖磚，對方看得到你在看哪一帶；不想要的話，底圖選「只看軌跡」。</p>
       <p>底圖：<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>、<a href="https://maps.nlsc.gov.tw/">內政部國土測繪中心</a>。地圖元件：<a href="https://leafletjs.com/">Leaflet</a>。數字字型：Barlow Condensed。範例路線取自 OpenStreetMap，速度和心率是產生的。</p>
       <p>原始碼：<a href="https://github.com/nibuchoo/gpx-gui">github.com/nibuchoo/gpx-gui</a></p>
     </div>
     <div lang="en">
-      <p>Your GPX is read and analyzed only in your browser. There is no server, and the page is restricted to loading images from the two map sites below. Your browser blocks any other connection. When a background map is shown, your browser asks them for map tiles, so they can tell which area you’re looking at. To avoid that, set the map to “Track only”.</p>
+      <p>Your file is read and analyzed only in your browser. There is no server, and the page is restricted to loading images from the two map sites below. Your browser blocks any other connection. When a background map is shown, your browser asks them for map tiles, so they can tell which area you’re looking at. To avoid that, set the map to “Track only”.</p>
       <p>Maps: <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a> and the <a href="https://maps.nlsc.gov.tw/">National Land Surveying and Mapping Center, Taiwan</a>. Map library: <a href="https://leafletjs.com/">Leaflet</a>. Number typeface: Barlow Condensed. The sample route comes from OpenStreetMap; its speed and heart rate are generated.</p>
       <p>Source code: <a href="https://github.com/nibuchoo/gpx-gui">github.com/nibuchoo/gpx-gui</a></p>
     </div>
   </details>
 </footer>
 
-<noscript><p class="strip bad">這個頁面需要開啟 JavaScript 才能分析 GPX。This page needs JavaScript to analyze GPX files.</p></noscript>
+<noscript><p class="strip bad">這個頁面需要開啟 JavaScript 才能分析檔案。This page needs JavaScript to analyze your files.</p></noscript>
 <div id="drop" class="drop" hidden><p data-en="Drop to analyze">放開就開始分析</p></div>
 
 <script src="vendor/leaflet.js"></script>
-<script src="js/engine.js?v=3"></script>
-<script src="js/review.js?v=3"></script>
-<script src="js/sample.js?v=3"></script>
-<script src="js/app.js?v=3"></script>
+<script src="js/engine.js?v=4"></script>
+<script src="js/read.js?v=4"></script>
+<script src="js/review.js?v=4"></script>
+<script src="js/sample.js?v=4"></script>
+<script src="js/app.js?v=4"></script>
 </body>
 </html>
