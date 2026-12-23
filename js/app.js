@@ -96,8 +96,8 @@ async function importFiles(files) {
 }
 const idOf = A => `${A.start || 'x'}-${Math.round(A.total)}-${A.points[0].lat.toFixed(4)}`;
 
-function show(raw, sport, { text = null, sample = false, purpose = 'auto' } = {}) {
-  Object.assign(S, { raw, sport, text, sample, purpose, target: null, len: null });
+function show(raw, sport, { text = null, sample = false, purpose = 'auto', target = null } = {}) {
+  Object.assign(S, { raw, sport, text, sample, purpose, target, len: null });
   compute();
   S.id = sample ? null : idOf(S.A);
 }
@@ -466,7 +466,7 @@ function renderHistory() {
 }
 function openRun(id) {
   const r = S.runs.find(v => v.id === id); if (!r?.text) return;
-  try { show(parseGPX(r.text, r.name), r.sport, { text: r.text, purpose: r.purpose }); render(); } catch (e) { say(e.message); }
+  try { show(parseGPX(r.text, r.name), r.sport, { text: r.text, purpose: r.purpose, target: r.target }); render(); } catch (e) { say(e.message); }
 }
 
 /* ---------- 下載的圖 ---------- */
